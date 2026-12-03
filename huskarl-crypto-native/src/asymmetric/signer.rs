@@ -1,6 +1,6 @@
 //! JWS signing with asymmetric private keys (ES256/384, RS/PS 256/384/512,
-//! Ed25519), backing huskarl-core's [`JwsSigner`] / [`AsymmetricJwsSigner`]
-//! traits.
+//! Ed25519, ML-DSA-44/65/87), backing huskarl-core's [`JwsSigner`] /
+//! [`AsymmetricJwsSigner`] traits.
 //!
 //! [`PrivateKey`] is the entry type; generate one with [`PrivateKey::generate`]
 //! or load one with [`PrivateKey::from_jwk`] or [`PrivateKey::from_secret`]
@@ -18,11 +18,13 @@ use huskarl_core::{
     platform::MaybeSendBoxFuture,
     secrets::{Secret, SecretBytes, SecretMap, SecretString},
 };
+use ml_dsa::{Generate as _, MlDsa44, MlDsa65, MlDsa87, MlDsaParams};
 use pkcs8::DecodePrivateKey;
 use rand::Rng;
 use rsa::traits::PublicKeyParts as _;
 use signature::Signer as _;
 use snafu::{ResultExt as _, Snafu};
+use zeroize::Zeroizing;
 
 use super::RsaAlgorithm;
 
@@ -55,6 +57,22 @@ pub(crate) enum SignerError {
         /// The underlying error.
         source: TryFromSliceError,
     },
+    /// An ML-DSA private key seed (`priv`) was not 32 bytes (RFC 9964).
+    #[snafu(display("{alg} private key seed must be 32 bytes, got {len}"))]
+    #[classify(no)]
+    MlDsaWrongSeedLength {
+        /// The ML-DSA algorithm name.
+        alg: &'static str,
+        /// The length actually presented.
+        len: usize,
+    },
+    /// An ML-DSA JWK's `pub` value did not match the public key derived from `priv`.
+    #[snafu(display("{alg} JWK pub does not match the public key derived from priv"))]
+    #[classify(no)]
+    MlDsaPublicKeyMismatch {
+        /// The ML-DSA algorithm name.
+        alg: &'static str,
+    },
     /// The JWK's key type or curve cannot produce the requested algorithm.
     #[snafu(display("JWK key type does not match the algorithm {alg}"))]
     #[classify(no)]
@@ -79,6 +97,21 @@ pub(crate) enum SignerError {
     DecodingPkcs8Der {
         /// The underlying error.
         source: pkcs8::Error,
+    },
+    /// An ML-DSA PKCS#8 private key used the RFC 9881 `expandedKey`-only form
+    /// without a 32-byte seed.
+    #[snafu(display(
+        "ML-DSA PKCS#8 private key must include the 32-byte seed (expanded-only format is unsupported)"
+    ))]
+    #[classify(no)]
+    MlDsaPkcs8MissingSeed,
+    /// An ML-DSA PKCS#8 `both` private key had an `expandedKey` that did not
+    /// match the key derived from `seed` (RFC 9881 §6).
+    #[snafu(display("{alg} PKCS#8 expandedKey does not match the key derived from seed"))]
+    #[classify(no)]
+    MlDsaPkcs8ExpandedKeyMismatch {
+        /// The ML-DSA algorithm name.
+        alg: &'static str,
     },
     /// A PKCS#8 PEM private key could not be decoded.
     #[snafu(display("decoding PKCS#8 PEM private key"))]
@@ -109,8 +142,9 @@ struct PrivateKeyInner {
 }
 
 /// An asymmetric private key for JWS signing (ES256/384, RS/PS 256/384/512,
-/// Ed25519): a [`JwsSignerSelector`] / [`AsymmetricJwsSignerSelector`] whose
-/// selection hands out the key's shared inner [`JwsSigner`].
+/// Ed25519, ML-DSA-44/65/87): a [`JwsSignerSelector`] /
+/// [`AsymmetricJwsSignerSelector`] whose selection hands out the key's shared
+/// inner [`JwsSigner`].
 ///
 /// Generate one with [`generate`](Self::generate), or load one with
 /// [`from_jwk`](Self::from_jwk) or [`from_secret`](Self::from_secret) (composing
@@ -133,6 +167,9 @@ enum Key {
         key: ed25519_dalek::SigningKey,
         use_fully_specified_jws_algorithm: bool,
     },
+    MlDsa44(ml_dsa::SigningKey<MlDsa44>),
+    MlDsa65(ml_dsa::SigningKey<MlDsa65>),
+    MlDsa87(ml_dsa::SigningKey<MlDsa87>),
 }
 
 impl Key {
@@ -149,6 +186,9 @@ impl Key {
                 use_fully_specified_jws_algorithm: false,
                 ..
             } => "EdDSA",
+            Key::MlDsa44(_) => "ML-DSA-44",
+            Key::MlDsa65(_) => "ML-DSA-65",
+            Key::MlDsa87(_) => "ML-DSA-87",
         }
     }
 
@@ -205,6 +245,9 @@ impl Key {
                         .build(),
                 )
                 .build(),
+            Key::MlDsa44(key) => ml_dsa_public_jwk(key, self.jws_algorithm(), kid),
+            Key::MlDsa65(key) => ml_dsa_public_jwk(key, self.jws_algorithm(), kid),
+            Key::MlDsa87(key) => ml_dsa_public_jwk(key, self.jws_algorithm(), kid),
         }
     }
 
@@ -279,6 +322,9 @@ impl Key {
                     kid,
                 )
             }
+            Key::MlDsa44(key) => ml_dsa_private_jwk(key, self.jws_algorithm(), kid),
+            Key::MlDsa65(key) => ml_dsa_private_jwk(key, self.jws_algorithm(), kid),
+            Key::MlDsa87(key) => ml_dsa_private_jwk(key, self.jws_algorithm(), kid),
         }
     }
 
@@ -337,9 +383,86 @@ impl Key {
                 }
                 _ => JwkAlgorithmMismatchSnafu { alg }.fail(),
             },
+            jwk::PrivateKey::Akp(akp) => match alg {
+                "ML-DSA-44" => ml_dsa_from_jwk::<MlDsa44>(&akp, "ML-DSA-44").map(Key::MlDsa44),
+                "ML-DSA-65" => ml_dsa_from_jwk::<MlDsa65>(&akp, "ML-DSA-65").map(Key::MlDsa65),
+                "ML-DSA-87" => ml_dsa_from_jwk::<MlDsa87>(&akp, "ML-DSA-87").map(Key::MlDsa87),
+                _ => JwkAlgorithmMismatchSnafu { alg }.fail(),
+            },
             _ => JwkAlgorithmMismatchSnafu { alg }.fail(),
         }
     }
+}
+
+fn ml_dsa_public_jwk<P: MlDsaParams>(
+    key: &ml_dsa::SigningKey<P>,
+    alg: &'static str,
+    kid: Option<&str>,
+) -> jwk::PublicJwk {
+    jwk::PublicJwk::builder()
+        .maybe_kid(kid)
+        .key_use(jwk::KeyUse::Sign)
+        .key(
+            jwk::AkpPublicKey::builder()
+                .alg(alg)
+                .r#pub(key.as_ref().encode().as_slice().iter().copied())
+                .build(),
+        )
+        .build()
+}
+
+// `expect` is infallible: `r#priv` was just populated with the 32-byte seed.
+#[allow(clippy::expect_used)]
+fn ml_dsa_private_jwk<P: MlDsaParams>(
+    key: &ml_dsa::SigningKey<P>,
+    alg: &'static str,
+    kid: Option<&str>,
+) -> jwk::AsymmetricPrivateJwk {
+    let public = jwk::AkpPublicKey::builder()
+        .alg(alg)
+        .r#pub(key.as_ref().encode().as_slice().iter().copied())
+        .build();
+    let akp_private = jwk::AkpKey::builder()
+        .public(public)
+        .r#priv(key.as_seed().as_slice().iter().copied())
+        .build()
+        .private_key()
+        .expect("priv is set");
+    build_private_jwk(akp_private, alg, kid)
+}
+
+fn ml_dsa_from_jwk<P: MlDsaParams>(
+    akp: &jwk::AkpPrivateKey,
+    alg: &'static str,
+) -> Result<ml_dsa::SigningKey<P>, SignerError> {
+    let seed = Zeroizing::new(ml_dsa::Seed::try_from(akp.r#priv.as_slice()).map_err(|_| {
+        SignerError::MlDsaWrongSeedLength {
+            alg,
+            len: akp.r#priv.len(),
+        }
+    })?);
+    let signing_key = ml_dsa::SigningKey::<P>::from_seed(&seed);
+    if signing_key.as_ref().encode().as_slice() != akp.public.r#pub.as_slice() {
+        return MlDsaPublicKeyMismatchSnafu { alg }.fail();
+    }
+    Ok(signing_key)
+}
+
+fn ml_dsa_sign<P: MlDsaParams>(
+    key: &ml_dsa::SigningKey<P>,
+    input: &[u8],
+) -> Result<Vec<u8>, Error> {
+    use signature::RandomizedSigner as _;
+
+    // FIPS 204 recommends hedged (randomized) signing by default to resist
+    // fault and side-channel attacks; RFC 9964 requires an empty context.
+    Ok(key
+        .expanded_key()
+        .try_sign_with_rng(&mut rand::rng(), input)
+        .inspect_err(|_| crate::diagnostics::failure("signing_failed"))
+        .context(SigningJwsInputSnafu)?
+        .encode()
+        .to_vec())
 }
 
 fn build_private_jwk(
@@ -419,6 +542,12 @@ pub const RSA_MODULUS_4096: u32 = 4096;
 /// ([`RSA_MODULUS_2048`]), with 3072 ([`RSA_MODULUS_3072`]) a common
 /// recommendation and 4096 ([`RSA_MODULUS_4096`]) where required. Cost grows
 /// polynomially with modulus length while the security gain is sub-linear.
+///
+/// The post-quantum ML-DSA variants (FIPS 204, RFC 9964) correspond to NIST
+/// security categories 2 (`ML-DSA-44`), 3 (`ML-DSA-65`), and 5 (`ML-DSA-87`) —
+/// roughly 128-, 192-, and 256-bit classical equivalents — with larger keys and
+/// signatures at higher levels.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerateAlgorithm {
     /// ES256
@@ -459,6 +588,12 @@ pub enum GenerateAlgorithm {
     EdDsa,
     /// Ed25519, using the algorithm name Ed25519
     Ed25519,
+    /// ML-DSA-44 (post-quantum; smallest keys and signatures).
+    MlDsa44,
+    /// ML-DSA-65 (post-quantum; a common general-purpose choice).
+    MlDsa65,
+    /// ML-DSA-87 (post-quantum; highest security level, largest keys and signatures).
+    MlDsa87,
 }
 
 /// Asymmetric algorithm for signing.
@@ -467,6 +602,7 @@ pub enum GenerateAlgorithm {
 /// For generating new keys, use [`GenerateAlgorithm`] with [`PrivateKey::generate`].
 // `UPPERCASE` serialization yields the JWA names (`Es256` -> `ES256`); the two
 // non-uppercase names (`EdDSA`, `Ed25519`) are spelled out per variant.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::AsRefStr)]
 #[strum(serialize_all = "UPPERCASE")]
 pub enum AsymmetricAlgorithm {
@@ -492,6 +628,15 @@ pub enum AsymmetricAlgorithm {
     /// Ed25519, using the algorithm name Ed25519
     #[strum(serialize = "Ed25519")]
     Ed25519,
+    /// ML-DSA-44 (post-quantum; smallest keys and signatures).
+    #[strum(serialize = "ML-DSA-44")]
+    MlDsa44,
+    /// ML-DSA-65 (post-quantum; a common general-purpose choice).
+    #[strum(serialize = "ML-DSA-65")]
+    MlDsa65,
+    /// ML-DSA-87 (post-quantum; highest security level, largest keys and signatures).
+    #[strum(serialize = "ML-DSA-87")]
+    MlDsa87,
 }
 
 /// Internal algorithm families; generation also carries the RSA modulus length.
@@ -503,6 +648,9 @@ enum KeyAlgorithm<RsaOptions = RsaAlgorithm> {
     Ed25519 {
         use_fully_specified_jws_algorithm: bool,
     },
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
 }
 
 impl From<GenerateAlgorithm> for KeyAlgorithm<(RsaAlgorithm, u32)> {
@@ -534,6 +682,9 @@ impl From<GenerateAlgorithm> for KeyAlgorithm<(RsaAlgorithm, u32)> {
             GenerateAlgorithm::Ed25519 => Self::Ed25519 {
                 use_fully_specified_jws_algorithm: true,
             },
+            GenerateAlgorithm::MlDsa44 => Self::MlDsa44,
+            GenerateAlgorithm::MlDsa65 => Self::MlDsa65,
+            GenerateAlgorithm::MlDsa87 => Self::MlDsa87,
         }
     }
 }
@@ -555,6 +706,9 @@ impl From<AsymmetricAlgorithm> for KeyAlgorithm {
             AsymmetricAlgorithm::Ed25519 => Self::Ed25519 {
                 use_fully_specified_jws_algorithm: true,
             },
+            AsymmetricAlgorithm::MlDsa44 => Self::MlDsa44,
+            AsymmetricAlgorithm::MlDsa65 => Self::MlDsa65,
+            AsymmetricAlgorithm::MlDsa87 => Self::MlDsa87,
         }
     }
 }
@@ -624,6 +778,15 @@ impl PrivateKey {
                     use_fully_specified_jws_algorithm,
                 }
             }
+            KeyAlgorithm::MlDsa44 => Key::MlDsa44(
+                ml_dsa::SigningKey::<MlDsa44>::generate_from_rng(&mut rand::rng()),
+            ),
+            KeyAlgorithm::MlDsa65 => Key::MlDsa65(
+                ml_dsa::SigningKey::<MlDsa65>::generate_from_rng(&mut rand::rng()),
+            ),
+            KeyAlgorithm::MlDsa87 => Key::MlDsa87(
+                ml_dsa::SigningKey::<MlDsa87>::generate_from_rng(&mut rand::rng()),
+            ),
         };
 
         // The thumbprint (RFC 7638) is over the key material only, so setting
@@ -707,7 +870,7 @@ impl PrivateKey {
     /// The single loading funnel: compose a decoder onto your secret to reach a
     /// `Secret<Output = PrivateJwk>` — `secret.mapped(Pkcs8Der::new(alg))` for a
     /// PKCS#8 secret, or [`jwk::JwkJson`] for the blessed path — and this
-    /// resolves it into a usable signer on any backend.
+    /// resolves it into a usable signer on any backend supporting the algorithm.
     ///
     /// The key ID follows a clear precedence: an explicit `kid` in the JWK wins;
     /// otherwise the secret's `identity` (e.g. a secret-manager version name)
@@ -728,23 +891,142 @@ impl PrivateKey {
     }
 }
 
+/// Parses an ML-DSA PKCS#8 DER private key (RFC 9881).
+///
+/// Accepts both the `[0] seed` choice and the `both`
+/// `SEQUENCE { seed, expandedKey }` choice (written by default by OpenSSL 3.5
+/// and later), verifying that `expandedKey` matches `seed` per RFC 9881 §6.
+/// Rejects `expandedKey`-only keys because RFC 9964 JWKs require the 32-byte
+/// seed.
+fn ml_dsa_from_pkcs8_der<P>(
+    der: &[u8],
+    alg: &'static str,
+) -> Result<ml_dsa::SigningKey<P>, SignerError>
+where
+    P: MlDsaParams
+        + ml_dsa::pkcs8::spki::AssociatedAlgorithmIdentifier<Params = pkcs8::der::AnyRef<'static>>,
+{
+    use pkcs8::der::{
+        Decode as _, Reader as _, Tag, TagNumber,
+        asn1::{ContextSpecific, OctetStringRef},
+    };
+    use subtle::ConstantTimeEq as _;
+
+    let pki = pkcs8::PrivateKeyInfoRef::from_der(der)
+        .map_err(pkcs8::Error::from)
+        .context(DecodingPkcs8DerSnafu)?;
+    pki.algorithm
+        .assert_algorithm_oid(P::ALGORITHM_IDENTIFIER.oid)
+        .map_err(pkcs8::Error::from)
+        .context(DecodingPkcs8DerSnafu)?;
+    if pki.algorithm.parameters.is_some() {
+        return Err(SignerError::DecodingPkcs8Der {
+            source: pkcs8::Error::ParametersMalformed,
+        });
+    }
+
+    let mut outer = pkcs8::der::SliceReader::new(pki.private_key.as_bytes())
+        .map_err(pkcs8::Error::from)
+        .context(DecodingPkcs8DerSnafu)?;
+    let (seed_bytes, expanded_bytes) = match Tag::peek(&outer)
+        .map_err(pkcs8::Error::from)
+        .context(DecodingPkcs8DerSnafu)?
+    {
+        Tag::ContextSpecific {
+            number: TagNumber(0),
+            constructed: false,
+        } => {
+            let seed_string =
+                ContextSpecific::<&OctetStringRef>::decode_implicit(&mut outer, TagNumber(0))
+                    .map_err(pkcs8::Error::from)
+                    .context(DecodingPkcs8DerSnafu)?
+                    .ok_or_else(|| SignerError::DecodingPkcs8Der {
+                        source: pkcs8::KeyError::Invalid.into(),
+                    })?;
+            outer
+                .finish()
+                .map_err(pkcs8::Error::from)
+                .context(DecodingPkcs8DerSnafu)?;
+            (seed_string.value.as_bytes(), None)
+        }
+        Tag::OctetString => return Err(SignerError::MlDsaPkcs8MissingSeed),
+        Tag::Sequence => {
+            let (seed, expanded) = outer
+                .sequence(|seq| {
+                    let seed = <&OctetStringRef>::decode(seq)?;
+                    let expanded = <&OctetStringRef>::decode(seq)?;
+                    Ok::<_, pkcs8::der::Error>((seed.as_bytes(), expanded.as_bytes()))
+                })
+                .map_err(pkcs8::Error::from)
+                .context(DecodingPkcs8DerSnafu)?;
+            outer
+                .finish()
+                .map_err(pkcs8::Error::from)
+                .context(DecodingPkcs8DerSnafu)?;
+            (seed, Some(expanded))
+        }
+        _ => {
+            return Err(SignerError::DecodingPkcs8Der {
+                source: pkcs8::KeyError::Invalid.into(),
+            });
+        }
+    };
+
+    let seed = Zeroizing::new(ml_dsa::Seed::try_from(seed_bytes).map_err(|_| {
+        SignerError::MlDsaWrongSeedLength {
+            alg,
+            len: seed_bytes.len(),
+        }
+    })?);
+    let signing_key = ml_dsa::SigningKey::<P>::from_seed(&seed);
+
+    if let Some(expanded_bytes) = expanded_bytes {
+        // `ml-dsa` deprecates `to_expanded()` to discourage serializing keys in the
+        // expanded form instead of as a 32-byte seed. We never emit expanded keys;
+        // we only encode the derived key here to verify RFC 9881 §6's requirement
+        // that `expandedKey` matches `seed` when both are present in PKCS#8.
+        #[allow(deprecated)]
+        let derived_expanded = Zeroizing::new(signing_key.expanded_key().to_expanded());
+        if !bool::from(derived_expanded.as_slice().ct_eq(expanded_bytes)) {
+            return MlDsaPkcs8ExpandedKeyMismatchSnafu { alg }.fail();
+        }
+    }
+
+    Ok(signing_key)
+}
+
 /// Parses PKCS#8 DER bytes into a signing key of the given algorithm.
 ///
 /// Backend-internal helper behind the [`pkcs8_der`] conversion, keeping the
 /// per-algorithm decoding in one place.
-fn key_from_pkcs8_der(der: &[u8], key_type: AsymmetricAlgorithm) -> Result<Key, pkcs8::Error> {
+fn key_from_pkcs8_der(der: &[u8], key_type: AsymmetricAlgorithm) -> Result<Key, SignerError> {
     match KeyAlgorithm::from(key_type) {
-        KeyAlgorithm::Es256 => p256::ecdsa::SigningKey::from_pkcs8_der(der).map(Key::Es256),
-        KeyAlgorithm::Es384 => p384::ecdsa::SigningKey::from_pkcs8_der(der).map(Key::Es384),
-        KeyAlgorithm::Rsa(algorithm) => {
-            rsa::PrivateKey::from_pkcs8_der(der).map(|key| Key::Rsa { key, algorithm })
-        }
+        KeyAlgorithm::Es256 => p256::ecdsa::SigningKey::from_pkcs8_der(der)
+            .map(Key::Es256)
+            .context(DecodingPkcs8DerSnafu),
+        KeyAlgorithm::Es384 => p384::ecdsa::SigningKey::from_pkcs8_der(der)
+            .map(Key::Es384)
+            .context(DecodingPkcs8DerSnafu),
+        KeyAlgorithm::Rsa(algorithm) => rsa::PrivateKey::from_pkcs8_der(der)
+            .map(|key| Key::Rsa { key, algorithm })
+            .context(DecodingPkcs8DerSnafu),
         KeyAlgorithm::Ed25519 {
             use_fully_specified_jws_algorithm,
-        } => ed25519_dalek::SigningKey::from_pkcs8_der(der).map(|key| Key::Ed25519 {
-            key,
-            use_fully_specified_jws_algorithm,
-        }),
+        } => ed25519_dalek::SigningKey::from_pkcs8_der(der)
+            .map(|key| Key::Ed25519 {
+                key,
+                use_fully_specified_jws_algorithm,
+            })
+            .context(DecodingPkcs8DerSnafu),
+        KeyAlgorithm::MlDsa44 => {
+            ml_dsa_from_pkcs8_der::<MlDsa44>(der, "ML-DSA-44").map(Key::MlDsa44)
+        }
+        KeyAlgorithm::MlDsa65 => {
+            ml_dsa_from_pkcs8_der::<MlDsa65>(der, "ML-DSA-65").map(Key::MlDsa65)
+        }
+        KeyAlgorithm::MlDsa87 => {
+            ml_dsa_from_pkcs8_der::<MlDsa87>(der, "ML-DSA-87").map(Key::MlDsa87)
+        }
     }
 }
 
@@ -755,8 +1037,14 @@ fn key_from_pkcs8_der(der: &[u8], key_type: AsymmetricAlgorithm) -> Result<Key, 
 /// This is the one crypto-bearing step in loading a non-JWK key: the result is
 /// a self-describing JWK (`alg` from `algorithm`, public coordinates recomputed
 /// — so Ed25519 seeds and public-less EC keys work too) that
-/// [`PrivateKey::from_jwk`], on any backend, can finalize. PEM input is the same
-/// conversion behind a text unwrap; a JWK secret skips it entirely.
+/// [`PrivateKey::from_jwk`] on any backend supporting the algorithm can
+/// finalize. PEM input is the same conversion behind a text unwrap; a JWK
+/// secret skips it entirely.
+///
+/// For ML-DSA keys (RFC 9881), this function accepts both the `seed`-only form
+/// and the `both` (`seed` and `expandedKey`) form that OpenSSL 3.5 and later
+/// produce by default. It rejects the `expandedKey`-only form because RFC 9964
+/// requires the 32-byte seed in the resulting JWK.
 ///
 /// # Errors
 ///
@@ -768,8 +1056,7 @@ pub fn pkcs8_der(
     kid: Option<&str>,
 ) -> Result<jwk::AsymmetricPrivateJwk, Error> {
     let signing_key = key_from_pkcs8_der(der, algorithm)
-        .inspect_err(|_| crate::diagnostics::failure("invalid_pkcs8_der"))
-        .context(DecodingPkcs8DerSnafu)?;
+        .inspect_err(|_| crate::diagnostics::failure("invalid_pkcs8_der"))?;
     Ok(signing_key.as_private_jwk(kid))
 }
 
@@ -967,6 +1254,9 @@ impl JwsSigner for PrivateKeyInner {
                     .inspect_err(|_| crate::diagnostics::failure("signing_failed"))
                     .context(SigningJwsInputSnafu)?
                     .to_vec()),
+                Key::MlDsa44(key) => ml_dsa_sign(key, input),
+                Key::MlDsa65(key) => ml_dsa_sign(key, input),
+                Key::MlDsa87(key) => ml_dsa_sign(key, input),
             }
         })
     }
@@ -1204,5 +1494,124 @@ mod tests {
             .build();
 
         let _err = PrivateKey::from_jwk(private_jwk).unwrap_err();
+    }
+
+    #[test]
+    fn ml_dsa_from_jwk_rejects_bad_seed_length_and_mismatched_pub() {
+        let valid = PrivateKey::generate(GenerateAlgorithm::MlDsa65, Some("pq-1".into())).unwrap();
+        let jwk::PrivateKey::Akp(valid_akp) = valid.as_private_jwk().into_key() else {
+            panic!("expected AKP private key");
+        };
+
+        // Non-32-byte `priv` violates RFC 9964 seed-only representation.
+        let bad_seed = jwk::AsymmetricPrivateJwk::builder()
+            .key(
+                jwk::AkpKey::builder()
+                    .public(valid_akp.public.clone())
+                    .r#priv([0u8; 16])
+                    .build()
+                    .private_key()
+                    .unwrap(),
+            )
+            .build();
+        let err = PrivateKey::from_jwk(bad_seed).unwrap_err();
+        assert!(
+            matches!(
+                err.cause().downcast_ref::<SignerError>(),
+                Some(SignerError::MlDsaWrongSeedLength {
+                    alg: "ML-DSA-65",
+                    len: 16,
+                })
+            ),
+            "unexpected error: {err:#}"
+        );
+
+        // Mismatched `pub` (corrupted byte) is rejected rather than silently ignored.
+        let mut bad_pub_bytes = valid_akp.public.r#pub.clone();
+        bad_pub_bytes[0] ^= 0xFF;
+        let mismatched_pub = jwk::AsymmetricPrivateJwk::builder()
+            .key(
+                jwk::AkpKey::builder()
+                    .public(
+                        jwk::AkpPublicKey::builder()
+                            .alg("ML-DSA-65")
+                            .r#pub(bad_pub_bytes)
+                            .build(),
+                    )
+                    .r#priv(valid_akp.r#priv.clone())
+                    .build()
+                    .private_key()
+                    .unwrap(),
+            )
+            .build();
+        let err = PrivateKey::from_jwk(mismatched_pub).unwrap_err();
+        assert!(
+            matches!(
+                err.cause().downcast_ref::<SignerError>(),
+                Some(SignerError::MlDsaPublicKeyMismatch { alg: "ML-DSA-65" })
+            ),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pkcs8_der_and_pem_roundtrip_ml_dsa() {
+        use huskarl_core::crypto::verifier::{JwsVerifier as _, KeyMatch};
+        use pkcs8::EncodePrivateKey as _;
+
+        use crate::asymmetric::verifier::AsymmetricPublicKey;
+
+        async fn check<P>(
+            sk: ml_dsa::SigningKey<P>,
+            algorithm: AsymmetricAlgorithm,
+            expected_alg: &str,
+        ) where
+            P: MlDsaParams,
+            ml_dsa::SigningKey<P>: pkcs8::EncodePrivateKey,
+        {
+            let der = sk.to_pkcs8_der().unwrap();
+            let pem = sk.to_pkcs8_pem(pkcs8::LineEnding::LF).unwrap();
+
+            let from_der = pkcs8_der(der.as_bytes(), algorithm, Some("pq-pkcs8")).unwrap();
+            let from_pem = pkcs8_pem(&pem, algorithm, Some("pq-pkcs8")).unwrap();
+            assert_eq!(from_der, from_pem);
+            assert_eq!(from_der.algorithm(), Some(expected_alg));
+
+            let key = PrivateKey::from_jwk(from_der).unwrap();
+            let signer = key.select_asymmetric_signer().await;
+            let sig = signer.sign(b"pkcs8 test").await.unwrap();
+            let verifier =
+                AsymmetricPublicKey::from_jwk(signer.public_key_jwk().into_owned()).unwrap();
+            verifier
+                .verify(
+                    b"pkcs8 test",
+                    &sig,
+                    &KeyMatch::builder()
+                        .alg(expected_alg)
+                        .kid("pq-pkcs8")
+                        .build(),
+                )
+                .await
+                .unwrap();
+        }
+
+        check(
+            ml_dsa::SigningKey::<MlDsa44>::generate_from_rng(&mut rand::rng()),
+            AsymmetricAlgorithm::MlDsa44,
+            "ML-DSA-44",
+        )
+        .await;
+        check(
+            ml_dsa::SigningKey::<MlDsa65>::generate_from_rng(&mut rand::rng()),
+            AsymmetricAlgorithm::MlDsa65,
+            "ML-DSA-65",
+        )
+        .await;
+        check(
+            ml_dsa::SigningKey::<MlDsa87>::generate_from_rng(&mut rand::rng()),
+            AsymmetricAlgorithm::MlDsa87,
+            "ML-DSA-87",
+        )
+        .await;
     }
 }

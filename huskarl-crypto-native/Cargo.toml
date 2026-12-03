@@ -26,6 +26,7 @@ huskarl-core = { version = "0.10.11", path = "../huskarl-core" }
 
 ed25519-dalek = { version = "3.0", default-features = false, features = ["pem", "zeroize"] }
 hmac = { version = "0.13", default-features = true }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "pkcs8", "rand_core", "zeroize"] }
 pkcs8 = { version = "0.11", default-features = false, features = ["pem"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pem"] }
@@ -37,6 +38,7 @@ serde_json = { version = "1.0.50", default-features = false, features = ["std"] 
 snafu = { version = "0.9", default-features = false, features = ["rust_1_81", "std"] }
 strum = { workspace = true }
 subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "1.6", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "rand_core", "zeroize"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 # The AEAD error type shared by both ciphers above; named directly rather than
