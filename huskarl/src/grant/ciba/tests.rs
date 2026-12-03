@@ -680,7 +680,7 @@ async fn start_retries_dpop_nonce_with_fresh_proofs_and_request_jwt(#[case] sign
         .jws_verifier(f.verifier.clone())
         .maybe_request_signer(signed.then(|| f.key.clone()))
         .dpop(
-            crate::core::dpop::DPoP::builder()
+            crate::core::dpop::Dpop::builder()
                 .signer(f.key.clone())
                 .build(),
         )

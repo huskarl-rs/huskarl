@@ -2,8 +2,8 @@
 //!
 //! Validates `DPoP` proof structure (JWS format, embedded JWK, signature, typ/alg/iat/exp)
 //! and returns the validated claims for downstream binding checks. Does **not** check
-//! htm/htu/ath against request context or thumbprint against `cnf.jkt` — those are
-//! binding-level checks that depend on consumer context.
+//! `htm`/`htu`/`ath` against request context or thumbprint against `cnf.jkt` — those are
+//! binding-level checks that depend on consumer context (authorization server vs. resource server).
 
 use std::sync::Arc;
 
@@ -11,11 +11,11 @@ use bon::Builder;
 use serde::Deserialize;
 use snafu::prelude::*;
 
-use crate::core::{
+use crate::{
     crypto::verifier::{CreateVerifierError, JwsVerifierPlatform},
     jwt::{
         JtiUniquenessChecker, JwsParseError, parse_compact_jws,
-        validator::{ClaimCheck, JwtValidationError, JwtValidator},
+        validator::{ClaimCheck, DEFAULT_CLOCK_LEEWAY, JwtValidationError, JwtValidator},
     },
     platform::{Duration, SystemTime},
     time::{Clock, PlatformClock},
@@ -23,23 +23,27 @@ use crate::core::{
 
 /// Claims extracted from a validated `DPoP` proof.
 ///
-/// All claim fields are `Option` because this validator only enforces structural
+/// Most claim fields are `Option` because this validator only enforces structural
 /// validity (signature, typ, alg, iat/exp). Whether specific claims like `htm`,
-/// `htu`, or `ath` are required is a consumer-level decision.
+/// `htu`, `ath`, or `c_s256` are required is a consumer-level decision.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct ValidatedDPoPProof {
+pub struct ValidatedDpopProof {
     /// HTTP method the proof was created for (`htm` claim).
     pub htm: Option<String>,
     /// HTTP URI the proof was created for (`htu` claim).
     pub htu: Option<String>,
     /// Access token hash, base64url SHA-256 (`ath` claim).
     pub ath: Option<String>,
+    /// Authorization code or device code hash, base64url SHA-256 (`c_s256` claim,
+    /// OpenID Connect Key Binding).
+    pub c_s256: Option<String>,
     /// Server-provided nonce echoed in the proof (`nonce` claim).
     pub nonce: Option<String>,
     /// Unique identifier for replay protection (`jti` claim).
     pub jti: Option<String>,
-    /// JWK thumbprint of the proof's embedded key.
-    pub thumbprint: Option<String>,
+    /// JWK thumbprint (RFC 7638) of the proof's embedded key.
+    pub thumbprint: String,
     /// Algorithm used by the proof (`alg` header).
     pub alg: String,
     /// Issued-at timestamp (seconds since epoch), if present.
@@ -59,17 +63,17 @@ pub struct ValidatedDPoPProof {
 /// ```
 /// use std::sync::Arc;
 ///
-/// use huskarl_resource_server::validator::dpop_proof::DPoPProofValidator;
-/// # use huskarl_resource_server::core::crypto::verifier::JwsVerifierPlatform;
+/// use huskarl_core::{crypto::verifier::JwsVerifierPlatform, dpop::DpopProofValidator};
 ///
 /// # fn example(platform: Arc<dyn JwsVerifierPlatform>) {
-/// let validator = DPoPProofValidator::builder()
+/// let validator = DpopProofValidator::builder()
 ///     .jws_verifier_platform(platform)
 ///     .build();
+/// # let _ = validator;
 /// # }
 /// ```
 #[derive(Debug, Builder)]
-pub struct DPoPProofValidator {
+pub struct DpopProofValidator {
     /// Crypto platform for creating signature verifiers from embedded JWKs.
     jws_verifier_platform: Arc<dyn JwsVerifierPlatform>,
     /// Clock used for proof validation and nonce checks.
@@ -77,13 +81,13 @@ pub struct DPoPProofValidator {
         default = Arc::<PlatformClock>::default(),
         with = |clock: impl Clock + 'static| Arc::new(clock) as Arc<dyn Clock>
     )]
-    pub(super) clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock>,
     /// Maximum allowed proof age based on `iat`. Default: 1 minute.
     #[builder(default = Duration::from_mins(1))]
     max_proof_age: Duration,
     /// Clock-skew leeway for the proof's temporal checks (RFC 9449 §11.1).
-    /// Default: [`DEFAULT_CLOCK_LEEWAY`](super::DEFAULT_CLOCK_LEEWAY).
-    #[builder(default = super::DEFAULT_CLOCK_LEEWAY)]
+    /// Default: [`DEFAULT_CLOCK_LEEWAY`].
+    #[builder(default = DEFAULT_CLOCK_LEEWAY)]
     clock_leeway: Duration,
     /// Allowed signing algorithms. `None` permits any asymmetric algorithm.
     allowed_signing_algorithms: Option<Vec<String>>,
@@ -95,21 +99,21 @@ pub struct DPoPProofValidator {
     jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
 }
 
-impl<S: d_po_p_proof_validator_builder::State> DPoPProofValidatorBuilder<S> {
+impl<S: dpop_proof_validator_builder::State> DpopProofValidatorBuilder<S> {
     /// _**Optional** ([Some](Self::jti_checker()) / [Option](Self::maybe_jti_checker()) setters)._
     /// Optional JTI uniqueness checker for replay protection.
     pub fn maybe_jti_checker(
         self,
         checker: Option<Arc<dyn JtiUniquenessChecker>>,
-    ) -> DPoPProofValidatorBuilder<d_po_p_proof_validator_builder::SetJtiChecker<S>>
+    ) -> DpopProofValidatorBuilder<dpop_proof_validator_builder::SetJtiChecker<S>>
     where
-        S::JtiChecker: d_po_p_proof_validator_builder::IsUnset,
+        S::JtiChecker: dpop_proof_validator_builder::IsUnset,
     {
         self.maybe_jti_checker_internal(checker)
     }
 }
 
-impl DPoPProofValidator {
+impl DpopProofValidator {
     /// Returns the allowed signing algorithms, if configured.
     #[must_use]
     pub fn allowed_signing_algorithms(&self) -> Option<&[String]> {
@@ -118,16 +122,16 @@ impl DPoPProofValidator {
 
     /// Validate a `DPoP` proof's structure and signature.
     ///
-    /// On success, returns a [`ValidatedDPoPProof`] containing the proof's claims
+    /// On success, returns a [`ValidatedDpopProof`] containing the proof's claims
     /// and the JWK thumbprint. The caller is responsible for binding checks (e.g.
     /// verifying `htm`/`htu`/`ath` match the request, or `thumbprint` matches
     /// the token's `cnf.jkt`).
     ///
     /// # Errors
     ///
-    /// Returns a [`DPoPProofError`] if the proof is malformed, uses a disallowed
+    /// Returns a [`DpopProofError`] if the proof is malformed, uses a disallowed
     /// algorithm, has an invalid signature, or fails temporal checks.
-    pub async fn validate(&self, proof: &str) -> Result<ValidatedDPoPProof, DPoPProofError> {
+    pub async fn validate(&self, proof: &str) -> Result<ValidatedDpopProof, DpopProofError> {
         self.validate_at(proof, self.clock.now()).await
     }
 
@@ -136,13 +140,13 @@ impl DPoPProofValidator {
     ///
     /// # Errors
     ///
-    /// Returns a [`DPoPProofError`] if the proof fails structural, signature, or temporal checks.
+    /// Returns a [`DpopProofError`] if the proof fails structural, signature, or temporal checks.
     pub async fn validate_at(
         &self,
         proof: &str,
         now: jiff::Timestamp,
-    ) -> Result<ValidatedDPoPProof, DPoPProofError> {
-        let parsed = parse_compact_jws::<(), DPoPProofClaims>(proof).context(BadFormatSnafu)?;
+    ) -> Result<ValidatedDpopProof, DpopProofError> {
+        let parsed = parse_compact_jws::<(), DpopProofClaims>(proof).context(BadFormatSnafu)?;
 
         let jwk = parsed
             .header
@@ -178,13 +182,14 @@ impl DPoPProofValidator {
             .await
             .context(InvalidProofSnafu)?;
 
-        Ok(ValidatedDPoPProof {
+        Ok(ValidatedDpopProof {
             htm: validated.claims.htm,
             htu: validated.claims.htu,
             ath: validated.claims.ath,
+            c_s256: validated.claims.c_s256,
             nonce: validated.claims.nonce,
             jti: validated.jti,
-            thumbprint: Some(thumbprint),
+            thumbprint,
             alg,
             iat: validated.iat.and_then(|t| {
                 t.duration_since(SystemTime::UNIX_EPOCH)
@@ -201,20 +206,20 @@ impl DPoPProofValidator {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct DPoPProofClaims {
+struct DpopProofClaims {
     htm: Option<String>,
     htu: Option<String>,
     ath: Option<String>,
+    c_s256: Option<String>,
     nonce: Option<String>,
 }
 
-impl DPoPProofError {
-    /// Returns the client-safe RFC 6750 `error_description`, if one is available.
+impl DpopProofError {
+    /// Returns a client-safe OAuth `error_description`, if one is available.
     ///
-    /// This text omits server-side failure details. Callers normally obtain it
-    /// through the enclosing validation error's [`ToRfc6750Error::challenge`].
-    ///
-    /// [`ToRfc6750Error::challenge`]: crate::error::ToRfc6750Error::challenge
+    /// This text omits server-side failure details and is suitable for both
+    /// authorization-server JSON error responses (RFC 6749 / RFC 9449 §5) and
+    /// resource-server `WWW-Authenticate` challenges (RFC 6750 / RFC 9449 §7.1).
     #[must_use]
     pub fn error_description(&self) -> Option<String> {
         match self {
@@ -274,7 +279,7 @@ impl DPoPProofError {
 /// Errors from `DPoP` proof structural validation.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
-pub enum DPoPProofError {
+pub enum DpopProofError {
     /// Not a valid compact JWS.
     #[snafu(display("bad DPoP proof format"))]
     BadFormat {
@@ -305,32 +310,86 @@ pub enum DPoPProofError {
 }
 
 #[cfg(test)]
-#[cfg(all(not(target_family = "wasm"), feature = "default-jws-verifier-platform"))]
+#[cfg(not(target_family = "wasm"))]
 mod tests {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
     use super::*;
-    use crate::DefaultJwsVerifierPlatform;
+    use crate::{
+        crypto::{
+            KeyMatchStrength,
+            verifier::{JwsVerifier, KeyMatch, VerifyError},
+        },
+        jwk::PublicJwk,
+        platform::MaybeSendBoxFuture,
+    };
 
     const EC_PUBLIC: &str = r#""kty":"EC","crv":"P-256","x":"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4","y":"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM""#;
+    const VALID_SIG: &[u8] = b"valid-sig";
 
-    /// A structurally valid proof with the given JWK JSON embedded in the
-    /// header. The signature is garbage, which is fine for these tests: the
-    /// JWK header checks fire before signature verification.
-    fn proof_with_jwk(jwk_json: &str) -> String {
-        let header = format!(r#"{{"alg":"ES256","typ":"dpop+jwt","jwk":{jwk_json}}}"#);
-        let claims = r#"{"jti":"test-jti","htm":"GET","htu":"https://rs.example/r"}"#;
+    #[derive(Debug)]
+    struct MockVerifier;
+
+    impl JwsVerifier for MockVerifier {
+        fn key_match(&self, key_match: &KeyMatch<'_>) -> Option<KeyMatchStrength> {
+            key_match.strength_for(&["ES256", "ML-DSA-65"], None)
+        }
+
+        fn verify<'a>(
+            &'a self,
+            _input: &'a [u8],
+            signature: &'a [u8],
+            _key_match: &'a KeyMatch<'a>,
+        ) -> MaybeSendBoxFuture<'a, Result<(), VerifyError>> {
+            let ok = signature == VALID_SIG;
+            Box::pin(async move {
+                if ok {
+                    Ok(())
+                } else {
+                    Err(VerifyError::SignatureMismatch)
+                }
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct MockVerifierPlatform;
+
+    impl JwsVerifierPlatform for MockVerifierPlatform {
+        fn create_verifier_from_jwk(
+            &self,
+            _jwk: PublicJwk,
+        ) -> MaybeSendBoxFuture<'static, Result<Arc<dyn JwsVerifier>, CreateVerifierError>>
+        {
+            Box::pin(async { Ok(Arc::new(MockVerifier) as Arc<dyn JwsVerifier>) })
+        }
+
+        fn supported_signature_algorithms(&self) -> &[&str] {
+            &["ES256", "ML-DSA-65"]
+        }
+    }
+
+    fn build_proof(header: &str, claims: &str, sig: &[u8]) -> String {
         format!(
             "{}.{}.{}",
             URL_SAFE_NO_PAD.encode(header),
             URL_SAFE_NO_PAD.encode(claims),
-            URL_SAFE_NO_PAD.encode("sig")
+            URL_SAFE_NO_PAD.encode(sig)
         )
     }
 
-    fn validator() -> DPoPProofValidator {
-        DPoPProofValidator::builder()
-            .jws_verifier_platform(DefaultJwsVerifierPlatform::default().into())
+    /// A structurally valid proof with the given JWK JSON embedded in the
+    /// header. The signature is garbage, which is fine for header-check tests:
+    /// the JWK header checks fire before signature verification.
+    fn proof_with_jwk(jwk_json: &str) -> String {
+        let header = format!(r#"{{"alg":"ES256","typ":"dpop+jwt","jwk":{jwk_json}}}"#);
+        let claims = r#"{"jti":"test-jti","htm":"GET","htu":"https://rs.example/r"}"#;
+        build_proof(&header, claims, b"sig")
+    }
+
+    fn validator() -> DpopProofValidator {
+        DpopProofValidator::builder()
+            .jws_verifier_platform(Arc::new(MockVerifierPlatform))
             .build()
     }
 
@@ -341,9 +400,8 @@ mod tests {
         let err = validator()
             .validate(&proof_with_jwk(&jwk))
             .await
-            .err()
-            .expect("validation should fail");
-        assert!(matches!(err, DPoPProofError::JwkPrivateKey), "got {err:?}");
+            .expect_err("validation should fail");
+        assert!(matches!(err, DpopProofError::JwkPrivateKey), "got {err:?}");
     }
 
     /// RFC 9449 §4.2 + RFC 9964: an `AKP` proof `jwk` carrying `priv` MUST be rejected.
@@ -353,9 +411,8 @@ mod tests {
         let err = validator()
             .validate(&proof_with_jwk(jwk))
             .await
-            .err()
-            .expect("validation should fail");
-        assert!(matches!(err, DPoPProofError::JwkPrivateKey), "got {err:?}");
+            .expect_err("validation should fail");
+        assert!(matches!(err, DpopProofError::JwkPrivateKey), "got {err:?}");
     }
 
     /// Control: the same proof without `d` gets past the JWK header checks
@@ -366,8 +423,48 @@ mod tests {
         let err = validator()
             .validate(&proof_with_jwk(&jwk))
             .await
-            .err()
-            .expect("validation should fail");
-        assert!(!matches!(err, DPoPProofError::JwkPrivateKey), "got {err:?}");
+            .expect_err("validation should fail");
+        assert!(
+            matches!(
+                err,
+                DpopProofError::InvalidProof {
+                    source: JwtValidationError::Signature { .. }
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn valid_proof_extracts_claims_thumbprint_and_c_s256() {
+        let jwk_json = format!("{{{EC_PUBLIC}}}");
+        let expected_thumbprint = serde_json::from_str::<PublicJwk>(&jwk_json)
+            .unwrap()
+            .thumbprint();
+        let header = format!(r#"{{"alg":"ES256","typ":"dpop+jwt","jwk":{jwk_json}}}"#);
+        let now = jiff::Timestamp::new(1_700_000_000, 0).unwrap();
+        let claims = r#"{
+            "jti": "unique-id",
+            "htm": "POST",
+            "htu": "https://as.example/token",
+            "ath": "token-hash",
+            "c_s256": "code-hash",
+            "nonce": "server-nonce",
+            "iat": 1700000000,
+            "exp": 1700000060
+        }"#;
+        let proof = build_proof(&header, claims, VALID_SIG);
+
+        let validated = validator().validate_at(&proof, now).await.unwrap();
+        assert_eq!(validated.htm.as_deref(), Some("POST"));
+        assert_eq!(validated.htu.as_deref(), Some("https://as.example/token"));
+        assert_eq!(validated.ath.as_deref(), Some("token-hash"));
+        assert_eq!(validated.c_s256.as_deref(), Some("code-hash"));
+        assert_eq!(validated.nonce.as_deref(), Some("server-nonce"));
+        assert_eq!(validated.jti.as_deref(), Some("unique-id"));
+        assert_eq!(validated.thumbprint, expected_thumbprint);
+        assert_eq!(validated.alg, "ES256");
+        assert_eq!(validated.iat, Some(1_700_000_000));
+        assert_eq!(validated.exp, Some(1_700_000_060));
     }
 }

@@ -10,7 +10,7 @@ use huskarl::{
     core::{
         client_auth::{Audience, ClientAuthentication, ClientSecret, JwtBearer},
         crypto::verifier::JwsVerifierFactory,
-        dpop::DPoP,
+        dpop::Dpop,
         jwk::{JwksSource, PublicJwk},
         jwt::parse_compact_jws,
         secrets::{ProvidedSecret, SecretString},
@@ -122,7 +122,7 @@ fn client_credentials_authorizer(
     http: &ReqwestClient,
     client_id: &str,
     client_auth: impl ClientAuthentication + 'static,
-    dpop: Option<DPoP>,
+    dpop: Option<Dpop>,
 ) -> HttpAuthorizer {
     let grant = ClientCredentialsGrant::builder_from_metadata(metadata)
         .client_id(client_id)
@@ -171,7 +171,7 @@ pub async fn client_credentials_flow(provider: &dyn TestProvider, features: Feat
     let dpop = features.contains(Features::DPOP).then(|| {
         let key = PrivateKey::generate(GenerateAlgorithm::Es256, Some("dpop-key".to_owned()))
             .expect("generate DPoP key");
-        DPoP::builder().signer(key).build()
+        Dpop::builder().signer(key).build()
     });
 
     let client_auth: Arc<dyn ClientAuthentication> = match client_assertion_key {
@@ -358,7 +358,7 @@ pub async fn auth_code_flow(provider: &dyn TestProvider, features: Features) {
     let expected_jkt = proof_key
         .as_ref()
         .map(|key| key.as_private_jwk().public_jwk().thumbprint());
-    let dpop = proof_key.map(|key| DPoP::builder().signer(key).build());
+    let dpop = proof_key.map(|key| Dpop::builder().signer(key).build());
 
     let jar_key = features.contains(Features::JAR).then(|| {
         PrivateKey::generate(GenerateAlgorithm::Es256, Some("jar-key".to_owned()))
@@ -497,7 +497,7 @@ pub async fn device_flow(provider: &dyn TestProvider, features: Features) {
         .client_id(&client.client_id)
         .http_client(http.clone())
         .client_auth(ClientSecret::new(ProvidedSecret::new(secret)))
-        .dpop(DPoP::builder().signer(key).build())
+        .dpop(Dpop::builder().signer(key).build())
         .build();
     let started = grant
         .start(device_authorization::StartInput::scope(bon::vec![

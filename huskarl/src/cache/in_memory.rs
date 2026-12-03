@@ -8,7 +8,7 @@ use crate::{
     cache::{GrantTokenSource, RefreshTokenStore, TokenCache, TokenError, TokenSource},
     core::{
         Error, RetryAdvice,
-        dpop::ResourceServerDPoP,
+        dpop::ResourceServerDpop,
         platform::{Duration, MaybeSendBoxFuture},
         time::{Clock, Timer},
     },
@@ -320,7 +320,7 @@ impl<Src: TokenSource> TokenSource for InMemoryTokenCache<Src> {
         self.clock.clone()
     }
 
-    fn resource_server_dpop(&self) -> &dyn ResourceServerDPoP {
+    fn resource_server_dpop(&self) -> &dyn ResourceServerDpop {
         self.source.resource_server_dpop()
     }
 
@@ -409,7 +409,7 @@ mod tests {
     }
 
     // A bearer-token fake: it does not implement `resource_server_dpop`, relying
-    // on the trait's `NoDPoP` default.
+    // on the trait's `NoDpop` default.
     impl TokenSource for FakeSource {
         fn token(&self) -> MaybeSendBoxFuture<'_, Result<Arc<TokenResponse>, TokenError>> {
             self.calls.fetch_add(1, Ordering::Relaxed);

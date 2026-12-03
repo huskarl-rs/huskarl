@@ -11,18 +11,18 @@ use crate::{
     TokenType,
     core::{
         Error,
-        dpop::{DPoPNonceChecker, NonceCheck, hash_access_token_for_dpop},
+        dpop::{
+            DpopNonceChecker, DpopProofError, DpopProofValidator, NonceCheck, ValidatedDpopProof,
+            hash_access_token_for_dpop, htu_matches,
+        },
         jwt::ConfirmationClaim,
         secrets::SecretString,
     },
     error::ServerStatus,
-    validator::{
-        dpop_proof::{DPoPProofError, DPoPProofValidator, ValidatedDPoPProof},
-        error::{
-            DPoPBindingSnafu, DPoPHeaderNotStringSnafu, DPoPRequiredForBoundTokenSnafu,
-            DPoPRequiredSnafu, MissingDPoPHeaderSnafu, MtlsBindingSnafu, MultipleDPoPHeadersSnafu,
-            TokenBindingError, UnsupportedCnfMethodSnafu,
-        },
+    validator::error::{
+        DpopBindingSnafu, DpopHeaderNotStringSnafu, DpopRequiredForBoundTokenSnafu,
+        DpopRequiredSnafu, MissingDpopHeaderSnafu, MtlsBindingSnafu, MultipleDpopHeadersSnafu,
+        TokenBindingError, UnsupportedCnfMethodSnafu,
     },
 };
 
@@ -64,7 +64,7 @@ pub(crate) async fn check_token_binding(
     token_type: TokenType,
     cnf: Option<&ConfirmationClaim>,
     access_token: &SecretString,
-    dpop_binding_checker: &DPoPBindingChecker,
+    dpop_binding_checker: &DpopBindingChecker,
     require_mtls: bool,
     headers: &http::HeaderMap,
     http_method: &http::Method,
@@ -86,23 +86,23 @@ pub(crate) async fn check_token_binding(
             // RFC 9449 §7.1: a token with a DPoP key binding (cnf.jkt) MUST NOT be
             // accepted as a Bearer token — doing so would defeat the binding entirely.
             if cnf.and_then(|c| c.jkt.as_ref()).is_some() {
-                return (None, DPoPRequiredForBoundTokenSnafu.fail());
+                return (None, DpopRequiredForBoundTokenSnafu.fail());
             }
             if dpop_binding_checker.required {
-                return (None, DPoPRequiredSnafu.fail());
+                return (None, DpopRequiredSnafu.fail());
             }
             None
         }
-        TokenType::DPoP => {
+        TokenType::Dpop => {
             // RFC 9449 §4.3: exactly one DPoP header.
             if headers.get_all("DPoP").iter().count() > 1 {
-                return (None, MultipleDPoPHeadersSnafu.fail());
+                return (None, MultipleDpopHeadersSnafu.fail());
             }
             let dpop_proof = match headers
                 .get("DPoP")
-                .map(|hv| hv.to_str().context(DPoPHeaderNotStringSnafu))
+                .map(|hv| hv.to_str().context(DpopHeaderNotStringSnafu))
                 .transpose()
-                .and_then(|opt| opt.context(MissingDPoPHeaderSnafu))
+                .and_then(|opt| opt.context(MissingDpopHeaderSnafu))
             {
                 Ok(proof) => proof,
                 Err(e) => return (None, Err(e)),
@@ -114,7 +114,7 @@ pub(crate) async fn check_token_binding(
             match result {
                 Ok(()) => nonce,
                 // `nonce` is carried on every error path, so rotation survives.
-                Err(e) => return (nonce, Err(e).context(DPoPBindingSnafu)),
+                Err(e) => return (nonce, Err(e).context(DpopBindingSnafu)),
             }
         }
     };
@@ -154,14 +154,14 @@ pub enum MtlsBindingError {
 /// Verifies the `DPoP` proof signature, checks the `htm`/`htu`/`ath` claims
 /// against the request, and confirms the proof key matches the `cnf.jkt`
 /// thumbprint in the token. Also validates the provided `DPoP` nonce.
-pub(crate) struct DPoPBindingChecker {
-    pub(crate) dpop_nonce_checker: Option<std::sync::Arc<dyn DPoPNonceChecker>>,
-    pub(crate) proof_validator: DPoPProofValidator,
+pub(crate) struct DpopBindingChecker {
+    pub(crate) dpop_nonce_checker: Option<std::sync::Arc<dyn DpopNonceChecker>>,
+    pub(crate) proof_validator: DpopProofValidator,
     /// If `true`, Bearer tokens are rejected — all tokens must be DPoP-bound.
     pub(crate) required: bool,
 }
 
-impl DPoPBindingChecker {
+impl DpopBindingChecker {
     pub(crate) async fn check(
         &self,
         cnf: Option<&ConfirmationClaim>,
@@ -170,7 +170,7 @@ impl DPoPBindingChecker {
         method: &http::Method,
         uri: &http::Uri,
         now: jiff::Timestamp,
-    ) -> (Option<String>, Result<(), DPoPBindingError>) {
+    ) -> (Option<String>, Result<(), DpopBindingError>) {
         // The `htu` comparison below needs the absolute external target URI
         // (RFC 9449 §4.3), which only the deployment knows once proxies are
         // involved. A framework request object usually carries only the
@@ -205,7 +205,7 @@ impl DPoPBindingChecker {
         };
         let nonce_check = match nonce_check {
             Ok(check) => check,
-            Err(source) => return (None, Err(DPoPBindingError::NonceCheckFailed { source })),
+            Err(source) => return (None, Err(DpopBindingError::NonceCheckFailed { source })),
         };
 
         let new_nonce = match nonce_check {
@@ -225,14 +225,14 @@ impl DPoPBindingChecker {
 
 /// Checks the `htm`/`htu`/`ath` proof claims against the request and the proof
 /// key thumbprint against the token's `cnf.jkt`. Does not touch the nonce —
-/// that is resolved by [`DPoPBindingChecker::check`] before this runs.
+/// that is resolved by [`DpopBindingChecker::check`] before this runs.
 fn verify_claims_and_binding(
     cnf: Option<&ConfirmationClaim>,
     access_token: &SecretString,
-    validated_proof: &ValidatedDPoPProof,
+    validated_proof: &ValidatedDpopProof,
     method: &http::Method,
     uri: &http::Uri,
-) -> Result<(), DPoPBindingError> {
+) -> Result<(), DpopBindingError> {
     let access_token_hash = hash_access_token_for_dpop(access_token.expose_secret());
 
     match (
@@ -253,7 +253,7 @@ fn verify_claims_and_binding(
                 }
             );
             ensure!(
-                super::dpop_uri::htu_matches(htu, uri),
+                htu_matches(htu, uri),
                 ProofClaimMismatchSnafu {
                     claim: "htu",
                     expected: uri.to_string(),
@@ -271,19 +271,15 @@ fn verify_claims_and_binding(
         }
     }
 
-    match (
-        cnf.and_then(|c| c.jkt.as_ref()),
-        validated_proof.thumbprint.as_ref(),
-    ) {
-        (None, _) => return MissingThumbprintBindingSnafu.fail(),
-        (_, None) => return NoThumbprintForKeySnafu.fail(),
-        (Some(jkt), Some(tp)) => ensure!(jkt == tp, ThumbprintMismatchSnafu),
+    match cnf.and_then(|c| c.jkt.as_ref()) {
+        None => return MissingThumbprintBindingSnafu.fail(),
+        Some(jkt) => ensure!(*jkt == validated_proof.thumbprint, ThumbprintMismatchSnafu),
     }
 
     Ok(())
 }
 
-/// Error returned by [`DPoPBindingChecker::check`].
+/// Error returned by [`DpopBindingChecker::check`].
 ///
 /// Most variants produce an RFC 9449 `invalid_dpop_proof` client error. A
 /// missing token thumbprint produces `invalid_token`, and a nonce retry produces
@@ -291,19 +287,16 @@ fn verify_claims_and_binding(
 /// server errors and therefore emit no `WWW-Authenticate` challenge.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
-pub enum DPoPBindingError {
+pub enum DpopBindingError {
     /// The token has no `cnf.jkt` thumbprint binding.
     #[snafu(display("token has no DPoP key thumbprint binding"))]
     MissingThumbprintBinding,
-    /// The `DPoP` proof key algorithm does not support thumbprint computation.
-    #[snafu(display("no thumbprint for DPoP proof key"))]
-    NoThumbprintForKey,
     /// The `DPoP` key thumbprint does not match the token's `cnf.jkt`.
     #[snafu(display("DPoP key thumbprint does not match token binding"))]
     ThumbprintMismatch,
     /// The `DPoP` proof failed structural validation (format, signature, JWK, typ, alg, etc.).
     #[snafu(display("DPoP proof validation failed"))]
-    ProofValidation { source: DPoPProofError },
+    ProofValidation { source: DpopProofError },
     /// The HTTP URI in the proof could not be normalized.
     #[snafu(display("malformed HTTP URL in DPoP proof"))]
     MalformedUrl { source: http::Error },
@@ -347,7 +340,7 @@ pub enum DPoPBindingError {
     },
 }
 
-impl crate::error::ToRfc6750Error for DPoPBindingError {
+impl crate::error::ToRfc6750Error for DpopBindingError {
     fn challenge(&self) -> crate::error::Challenge {
         let error = {
             use crate::error::{TokenErrorCode, TokenValidationError};
@@ -360,19 +353,19 @@ impl crate::error::ToRfc6750Error for DPoPBindingError {
                 }
                 Self::ProofValidation {
                     source:
-                        DPoPProofError::InvalidProof {
+                        DpopProofError::InvalidProof {
                             source: crate::core::jwt::validator::JwtValidationError::JtiCheck { .. },
                         },
                 } => TokenValidationError::server(ServerStatus::INTERNAL_SERVER_ERROR),
                 Self::NonceRequired { .. } => {
-                    TokenValidationError::Client(TokenErrorCode::UseDPoPNonce)
+                    TokenValidationError::Client(TokenErrorCode::UseDpopNonce)
                 }
                 // The token itself lacks a DPoP key binding — token-level failure.
                 Self::MissingThumbprintBinding => {
                     TokenValidationError::Client(TokenErrorCode::InvalidToken)
                 }
                 // All other variants correspond to §4.3 proof validation criteria.
-                _ => TokenValidationError::Client(TokenErrorCode::InvalidDPoPProof),
+                _ => TokenValidationError::Client(TokenErrorCode::InvalidDpopProof),
             }
         };
         let challenge = crate::error::Challenge::new(error);
@@ -380,7 +373,6 @@ impl crate::error::ToRfc6750Error for DPoPBindingError {
             Self::MissingThumbprintBinding => {
                 Some("The access token has no DPoP key thumbprint binding".to_string())
             }
-            Self::NoThumbprintForKey => Some("The DPoP proof key is invalid".to_string()),
             Self::ThumbprintMismatch => {
                 Some("The DPoP key thumbprint does not match the token binding".to_string())
             }
@@ -403,7 +395,7 @@ impl crate::error::ToRfc6750Error for DPoPBindingError {
         }
     }
     fn attempted_scheme(&self) -> Option<TokenType> {
-        Some(TokenType::DPoP)
+        Some(TokenType::Dpop)
     }
 }
 
@@ -502,12 +494,12 @@ mod tests {
     }
 
     fn checker(
-        nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         required: bool,
-    ) -> DPoPBindingChecker {
-        DPoPBindingChecker {
+    ) -> DpopBindingChecker {
+        DpopBindingChecker {
             dpop_nonce_checker: nonce_checker,
-            proof_validator: DPoPProofValidator::builder()
+            proof_validator: DpopProofValidator::builder()
                 .jws_verifier_platform(DefaultJwsVerifierPlatform::default().into())
                 .build(),
             required,
@@ -528,7 +520,7 @@ mod tests {
     #[derive(Debug)]
     struct FixedNonce(NonceCheck);
 
-    impl DPoPNonceChecker for FixedNonce {
+    impl DpopNonceChecker for FixedNonce {
         fn check_nonce<'a>(
             &'a self,
             _nonce: Option<&'a str>,
@@ -544,9 +536,9 @@ mod tests {
         signer: &PrivateKey,
         claims: ProofClaims,
         cnf_jkt: Option<String>,
-        nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         required: bool,
-    ) -> (Option<String>, Result<(), DPoPBindingError>) {
+    ) -> (Option<String>, Result<(), DpopBindingError>) {
         let proof = sign_proof(signer, claims).await;
         let confirmation = cnf(cnf_jkt);
         checker(nonce_checker, required)
@@ -567,9 +559,9 @@ mod tests {
         signer: &PrivateKey,
         claims: ProofClaims,
         cnf_jkt: Option<String>,
-        nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         required: bool,
-    ) -> Result<Option<String>, DPoPBindingError> {
+    ) -> Result<Option<String>, DpopBindingError> {
         let (nonce, result) = run_raw(signer, claims, cnf_jkt, nonce_checker, required).await;
         result.map(|()| nonce)
     }
@@ -630,7 +622,7 @@ mod tests {
             .await;
         assert!(
             nonce.is_none()
-                && matches!(result, Err(DPoPBindingError::RequestUriNotAbsolute { .. })),
+                && matches!(result, Err(DpopBindingError::RequestUriNotAbsolute { .. })),
             "expected RequestUriNotAbsolute, got ({nonce:?}, {result:?})"
         );
     }
@@ -680,7 +672,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, DPoPBindingError::MissingProofClaim { claim } if claim == expected_claim),
+            matches!(err, DpopBindingError::MissingProofClaim { claim } if claim == expected_claim),
             "expected MissingProofClaim({expected_claim}), got {err:?}"
         );
     }
@@ -703,7 +695,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, DPoPBindingError::ProofClaimMismatch { claim, .. } if claim == expected_claim),
+            matches!(err, DpopBindingError::ProofClaimMismatch { claim, .. } if claim == expected_claim),
             "expected ProofClaimMismatch({expected_claim}), got {err:?}"
         );
     }
@@ -715,7 +707,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, DPoPBindingError::MissingThumbprintBinding),
+            matches!(err, DpopBindingError::MissingThumbprintBinding),
             "got {err:?}"
         );
     }
@@ -729,7 +721,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, DPoPBindingError::ThumbprintMismatch),
+            matches!(err, DpopBindingError::ThumbprintMismatch),
             "got {err:?}"
         );
     }
@@ -748,7 +740,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            matches!(err, DPoPBindingError::NonceRequired { ref nonce } if nonce == "fresh-nonce"),
+            matches!(err, DpopBindingError::NonceRequired { ref nonce } if nonce == "fresh-nonce"),
             "got {err:?}"
         );
     }
@@ -798,7 +790,7 @@ mod tests {
             "rotated nonce must survive a binding failure"
         );
         assert!(
-            matches!(result, Err(DPoPBindingError::ProofClaimMismatch { claim, .. }) if claim == "htu"),
+            matches!(result, Err(DpopBindingError::ProofClaimMismatch { claim, .. }) if claim == "htu"),
             "expected htu mismatch, got {result:?}"
         );
     }
@@ -811,7 +803,7 @@ mod tests {
         headers.append("DPoP", http::HeaderValue::from_static("proof-two"));
         let confirmation = cnf(Some("some-jkt".to_string()));
         let (nonce, result) = check_token_binding(
-            TokenType::DPoP,
+            TokenType::Dpop,
             Some(&confirmation),
             &SecretString::new(ACCESS_TOKEN),
             &checker(None, false),
@@ -825,7 +817,7 @@ mod tests {
         .await;
         assert!(nonce.is_none());
         assert!(
-            matches!(result, Err(TokenBindingError::MultipleDPoPHeaders)),
+            matches!(result, Err(TokenBindingError::MultipleDpopHeaders)),
             "got {result:?}"
         );
     }
@@ -871,7 +863,7 @@ mod tests {
             .await;
         let err = result.unwrap_err();
         assert!(
-            matches!(err, DPoPBindingError::ProofValidation { .. }),
+            matches!(err, DpopBindingError::ProofValidation { .. }),
             "expected ProofValidation (signature vs embedded key), got {err:?}"
         );
     }
@@ -933,15 +925,15 @@ mod tests {
     #[test]
     fn binding_error_challenges_preserve_client_descriptions() {
         assert_eq!(
-            DPoPBindingError::ThumbprintMismatch
+            DpopBindingError::ThumbprintMismatch
                 .challenge()
                 .description
                 .as_deref(),
             Some("The DPoP key thumbprint does not match the token binding"),
         );
         assert_eq!(
-            DPoPBindingError::ProofValidation {
-                source: DPoPProofError::MissingJwkHeader,
+            DpopBindingError::ProofValidation {
+                source: DpopProofError::MissingJwkHeader,
             }
             .challenge()
             .description

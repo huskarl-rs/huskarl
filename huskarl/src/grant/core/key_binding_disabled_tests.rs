@@ -12,7 +12,7 @@ use crate::{
     core::{
         Error,
         client_auth::ClientSecret,
-        dpop::DPoP,
+        dpop::Dpop,
         http::{HttpClient, HttpResponse, Idempotency},
         platform::MaybeSendBoxFuture,
         secrets::{ProvidedSecret, SecretString},
@@ -47,8 +47,8 @@ impl HttpClient for RecordingHttp {
     }
 }
 
-fn dpop() -> DPoP {
-    DPoP::builder()
+fn dpop() -> Dpop {
+    Dpop::builder()
         .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
         .build()
 }

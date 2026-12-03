@@ -3,24 +3,32 @@
 //! Provides traits for creating `DPoP` proofs that bind tokens to a specific
 //! client key pair. Separate traits handle the authorization server flow
 //! (token acquisition with nonce management) and resource server flow
-//! (proof creation bound to an access token). The server side of nonce
-//! management lives here too: [`DPoPNonceChecker`] issues and validates the
-//! nonces (RFC 9449 §8) that proofs must echo.
+//! (proof creation bound to an access token). Server-side `DPoP` validation
+//! lives here too: [`DpopProofValidator`] verifies proof structure and
+//! signatures, [`htu_matches`] compares `htu` claims with RFC 3986
+//! normalization, and [`DpopNonceChecker`] issues and validates nonces
+//! (RFC 9449 §8).
 
 mod implementation;
 mod no_dpop;
 mod nonce;
+mod proof;
 mod sealed;
+mod uri;
 
 use std::sync::Arc;
 
 use http::{Method, Uri};
 pub use implementation::{
-    DPoP, DPoPBuilder, ResourceDPoP, ResourceDPoPBuilder, SessionKeyedDPoP,
+    Dpop, DpopBuilder, ResourceDpop, ResourceDpopBuilder, SessionKeyedDpop,
     hash_access_token_for_dpop, normalize_uri_for_dpop,
 };
-pub use no_dpop::{DPoPNotConfigured, NoDPoP};
-pub use nonce::{DPoPNonceChecker, NonceCheck, SealedTimestampNonce, SealedTimestampNonceBuilder};
+pub use no_dpop::{DpopNotConfigured, NoDpop};
+pub use nonce::{DpopNonceChecker, NonceCheck, SealedTimestampNonce, SealedTimestampNonceBuilder};
+pub use proof::{
+    DpopProofError, DpopProofValidator, DpopProofValidatorBuilder, ValidatedDpopProof,
+};
+pub use uri::htu_matches;
 
 use crate::{
     crypto::signer::AsymmetricJwsSignerSelector,
@@ -32,8 +40,8 @@ use crate::{
 /// Proof implementation for `DPoP`.
 ///
 /// This trait is dyn-capable: grants store it as
-/// `Arc<dyn AuthorizationServerDPoP>`.
-pub trait AuthorizationServerDPoP: sealed::Sealed + MaybeSendSync {
+/// `Arc<dyn AuthorizationServerDpop>`.
+pub trait AuthorizationServerDpop: sealed::Sealed + MaybeSendSync {
     /// Set the current `DPoP` nonce value.
     fn update_nonce(&self, nonce: String);
 
@@ -103,27 +111,27 @@ pub trait AuthorizationServerDPoP: sealed::Sealed + MaybeSendSync {
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>>;
 
     /// Returns the corresponding resource server variant.
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP>;
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop>;
 
     /// Binds a per-session signing key, sharing this instance's server-scoped
     /// nonce.
     ///
     /// # Errors
     ///
-    /// Returns an error unless this is a [`SessionKeyedDPoP`]; a fixed-key
-    /// [`DPoP`] or [`NoDPoP`] rejects the override rather than silently
+    /// Returns an error unless this is a [`SessionKeyedDpop`]; a fixed-key
+    /// [`Dpop`] or [`NoDpop`] rejects the override rather than silently
     /// accepting it.
     fn with_session_key(
         &self,
         signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error>;
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error>;
 }
 
 /// Proof implementation for `DPoP` when calling resource servers.
 ///
 /// This trait is dyn-capable: authorizers store it as
-/// `Arc<dyn ResourceServerDPoP>`.
-pub trait ResourceServerDPoP: sealed::Sealed + MaybeSendSync {
+/// `Arc<dyn ResourceServerDpop>`.
+pub trait ResourceServerDpop: sealed::Sealed + MaybeSendSync {
     /// Set the current `DPoP` nonce value.
     fn update_nonce(&self, uri: &Uri, nonce: String);
 
@@ -157,7 +165,7 @@ pub trait ResourceServerDPoP: sealed::Sealed + MaybeSendSync {
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>>;
 }
 
-impl<T: AuthorizationServerDPoP + ?Sized> AuthorizationServerDPoP for &T {
+impl<T: AuthorizationServerDpop + ?Sized> AuthorizationServerDpop for &T {
     fn update_nonce(&self, nonce: String) {
         (**self).update_nonce(nonce);
     }
@@ -208,19 +216,19 @@ impl<T: AuthorizationServerDPoP + ?Sized> AuthorizationServerDPoP for &T {
         (**self).proof_at(method, uri, dpop_jkt, now)
     }
 
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP> {
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop> {
         (**self).to_resource_server_dpop()
     }
 
     fn with_session_key(
         &self,
         signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error> {
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error> {
         (**self).with_session_key(signer)
     }
 }
 
-impl<T: AuthorizationServerDPoP + ?Sized> AuthorizationServerDPoP for Box<T> {
+impl<T: AuthorizationServerDpop + ?Sized> AuthorizationServerDpop for Box<T> {
     fn update_nonce(&self, nonce: String) {
         (**self).update_nonce(nonce);
     }
@@ -271,19 +279,19 @@ impl<T: AuthorizationServerDPoP + ?Sized> AuthorizationServerDPoP for Box<T> {
         (**self).proof_at(method, uri, dpop_jkt, now)
     }
 
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP> {
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop> {
         (**self).to_resource_server_dpop()
     }
 
     fn with_session_key(
         &self,
         signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error> {
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error> {
         (**self).with_session_key(signer)
     }
 }
 
-impl<T: AuthorizationServerDPoP + ?Sized> AuthorizationServerDPoP for Arc<T> {
+impl<T: AuthorizationServerDpop + ?Sized> AuthorizationServerDpop for Arc<T> {
     fn update_nonce(&self, nonce: String) {
         (**self).update_nonce(nonce);
     }
@@ -334,19 +342,19 @@ impl<T: AuthorizationServerDPoP + ?Sized> AuthorizationServerDPoP for Arc<T> {
         (**self).proof_at(method, uri, dpop_jkt, now)
     }
 
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP> {
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop> {
         (**self).to_resource_server_dpop()
     }
 
     fn with_session_key(
         &self,
         signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error> {
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error> {
         (**self).with_session_key(signer)
     }
 }
 
-impl<T: ResourceServerDPoP + ?Sized> ResourceServerDPoP for &T {
+impl<T: ResourceServerDpop + ?Sized> ResourceServerDpop for &T {
     fn update_nonce(&self, uri: &Uri, nonce: String) {
         (**self).update_nonce(uri, nonce);
     }
@@ -373,7 +381,7 @@ impl<T: ResourceServerDPoP + ?Sized> ResourceServerDPoP for &T {
     }
 }
 
-impl<T: ResourceServerDPoP + ?Sized> ResourceServerDPoP for Box<T> {
+impl<T: ResourceServerDpop + ?Sized> ResourceServerDpop for Box<T> {
     fn update_nonce(&self, uri: &Uri, nonce: String) {
         (**self).update_nonce(uri, nonce);
     }
@@ -400,7 +408,7 @@ impl<T: ResourceServerDPoP + ?Sized> ResourceServerDPoP for Box<T> {
     }
 }
 
-impl<T: ResourceServerDPoP + ?Sized> ResourceServerDPoP for Arc<T> {
+impl<T: ResourceServerDpop + ?Sized> ResourceServerDpop for Arc<T> {
     fn update_nonce(&self, uri: &Uri, nonce: String) {
         (**self).update_nonce(uri, nonce);
     }

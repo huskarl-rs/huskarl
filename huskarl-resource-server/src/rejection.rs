@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn result_rejection_carries_dpop_nonce() {
         let result: ValidationResult<(), TestError> = ValidationResult {
-            outcome: Err(TestError::client(TokenErrorCode::UseDPoPNonce)),
+            outcome: Err(TestError::client(TokenErrorCode::UseDpopNonce)),
             dpop_nonce: Some("fresh".to_string()),
         };
         let rejection = result.rejection(&meta(), None).unwrap();

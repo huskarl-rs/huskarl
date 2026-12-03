@@ -2,7 +2,7 @@ use huskarl::{
     core::{
         AuthorizationDetail,
         client_auth::{Audience, JwtBearer, NoAuth},
-        dpop::{DPoP, NoDPoP},
+        dpop::{Dpop, NoDpop},
         secrets::{ProvidedSecret, SecretString},
     },
     grant::authorization_code::{Jar, NoJar, ResponseMode},
@@ -446,12 +446,12 @@ impl Protection {
             .signer(client_key.clone())
             .audience(Audience::Issuer)
             .build();
-        let dpop = DPoP::builder().signer(dpop_key.clone()).build();
+        let dpop = Dpop::builder().signer(dpop_key.clone()).build();
         match self {
             Self::JwtDpop => client.prepare_authorization(options, jwt, dpop, jar).await,
             Self::JwtMtls => {
                 client
-                    .prepare_authorization(options, jwt, NoDPoP, jar)
+                    .prepare_authorization(options, jwt, NoDpop, jar)
                     .await
             }
             Self::MtlsDpop => {
@@ -461,7 +461,7 @@ impl Protection {
             }
             Self::MtlsMtls => {
                 client
-                    .prepare_authorization(options, NoAuth, NoDPoP, jar)
+                    .prepare_authorization(options, NoAuth, NoDpop, jar)
                     .await
             }
         }

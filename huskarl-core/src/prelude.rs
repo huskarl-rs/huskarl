@@ -18,6 +18,6 @@ pub use crate::{
         },
         verifier::{JwsVerifier as _, JwsVerifierFactory as _, JwsVerifierPlatform as _},
     },
-    dpop::{AuthorizationServerDPoP as _, ResourceServerDPoP as _},
+    dpop::{AuthorizationServerDpop as _, ResourceServerDpop as _},
     secrets::Secret as _,
 };

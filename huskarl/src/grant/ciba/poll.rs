@@ -25,7 +25,7 @@ use crate::{
         EndpointUrl, Error, OAuthError, OAuthErrorCode,
         client_auth::{AuthenticationContext, ClientAuthentication},
         crypto::{signer::AsymmetricJwsSignerSelector, verifier::JwsVerifier},
-        dpop::{AuthorizationServerDPoP, NoDPoP},
+        dpop::{AuthorizationServerDpop, NoDpop},
         http::HttpClient,
         jwt::Jwt,
         platform::Duration,
@@ -72,8 +72,8 @@ pub struct CibaPollGrant {
     #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
     client_auth: Arc<dyn ClientAuthentication>,
     /// DPoP implementation; defaults to no sender-constraining.
-    #[builder(default = Arc::new(NoDPoP), with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>)]
-    dpop: Arc<dyn AuthorizationServerDPoP>,
+    #[builder(default = Arc::new(NoDpop), with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>)]
+    dpop: Arc<dyn AuthorizationServerDpop>,
     /// Minimum interval enforced by automatic polling, even for restored state.
     #[builder(default = DEFAULT_MIN_POLL_INTERVAL_SECS)]
     min_poll_interval_secs: u32,
@@ -449,7 +449,7 @@ impl OAuth2ExchangeGrant for CibaPollGrant {
         &self.effective_token_endpoint
     }
 
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn AuthorizationServerDpop {
         self.dpop.as_ref()
     }
 
@@ -500,7 +500,7 @@ impl<S: ciba_poll_grant_builder::State> CibaPollGrantBuilder<S> {
     ///
     /// Call this before `client_id`, `client_auth`, or `dpop`. These setters
     /// are unavailable afterward, even when the configuration uses
-    /// [`NoDPoP`].
+    /// [`NoDpop`].
     pub fn client(
         self,
         client: &crate::grant::ClientConfiguration,

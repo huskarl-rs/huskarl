@@ -186,7 +186,7 @@ impl super::OAuth2ExchangeGrant for LegacyGrant {
     fn token_endpoint(&self) -> &crate::core::EndpointUrl {
         self.0.token_endpoint()
     }
-    fn dpop(&self) -> &dyn crate::core::dpop::AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn crate::core::dpop::AuthorizationServerDpop {
         self.0.dpop()
     }
     fn http_client(&self) -> &dyn HttpClient {

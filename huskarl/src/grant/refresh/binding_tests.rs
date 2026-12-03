@@ -2,11 +2,11 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::Request;
+use huskarl_core::dpop::DpopProofValidator;
 use huskarl_crypto_native::{
     NativeVerifierPlatform,
     asymmetric::signer::{GenerateAlgorithm, PrivateKey},
 };
-use huskarl_resource_server::validator::dpop_proof::DPoPProofValidator;
 
 use super::*;
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
         RetryAdvice,
         client_auth::{ClientSecret, NoAuth},
         crypto::signer::{AsymmetricJwsSignerSelector, MultiKeySigner, RefreshableSigner},
-        dpop::DPoP,
+        dpop::Dpop,
         http::{HttpResponse, Idempotency},
         platform::MaybeSendBoxFuture,
         secrets::ProvidedSecret,
@@ -147,7 +147,7 @@ async fn acquisition_and_refresh_preserve_required_binding(
         .maybe_client_auth(auth.clone())
         .token_endpoint("https://as.example/token".parse().unwrap())
         .http_client(http.clone())
-        .dpop(DPoP::builder().signer(signer.clone()).build())
+        .dpop(Dpop::builder().signer(signer.clone()).build())
         .build();
     let public = authenticate != Some(true) && !mtls;
     assert_eq!(grant.is_public_client(), public);
@@ -177,7 +177,7 @@ async fn acquisition_and_refresh_preserve_required_binding(
             .authorization_endpoint("https://as.example/authorize".parse().unwrap())
             .redirect_uri("https://client.example/callback")
             .http_client(http.clone())
-            .dpop(DPoP::builder().signer(signer.clone()).build())
+            .dpop(Dpop::builder().signer(signer.clone()).build())
             .build()
             .await
             .unwrap();
@@ -229,7 +229,7 @@ async fn acquisition_and_refresh_preserve_required_binding(
     }
     let requests = std::mem::take(&mut *http.requests.lock().unwrap());
     assert_eq!(requests.len(), 3);
-    let validator = DPoPProofValidator::builder()
+    let validator = DpopProofValidator::builder()
         .jws_verifier_platform(Arc::new(NativeVerifierPlatform))
         .build();
     let mut previous_jti = None;
@@ -253,7 +253,7 @@ async fn acquisition_and_refresh_preserve_required_binding(
         } else {
             expected_key
         };
-        assert_eq!(proof.thumbprint.as_deref(), Some(expected_key.as_str()));
+        assert_eq!(proof.thumbprint, *expected_key);
         assert_eq!(proof.htm.as_deref(), Some("POST"));
         assert_eq!(proof.htu.as_deref(), Some("https://as.example/token"));
         assert!(proof.jti.is_some());
@@ -299,7 +299,7 @@ async fn confidential_refresh_preserves_stored_binding(
         .client_auth(auth)
         .http_client(http.clone())
         .dpop(
-            DPoP::builder()
+            Dpop::builder()
                 .signer(MultiKeySigner::new(current, vec![original]))
                 .build(),
         )
@@ -322,7 +322,7 @@ async fn confidential_refresh_preserves_stored_binding(
     }
     let requests = std::mem::take(&mut *http.requests.lock().unwrap());
     assert_eq!(requests.len(), 2);
-    let validator = DPoPProofValidator::builder()
+    let validator = DpopProofValidator::builder()
         .jws_verifier_platform(Arc::new(NativeVerifierPlatform))
         .build();
     for request in requests {
@@ -330,7 +330,7 @@ async fn confidential_refresh_preserves_stored_binding(
             .validate(request.headers()["DPoP"].to_str().unwrap())
             .await
             .unwrap();
-        assert_eq!(proof.thumbprint.as_deref(), Some(original_jkt.as_str()));
+        assert_eq!(proof.thumbprint, original_jkt);
     }
 }
 
@@ -371,7 +371,7 @@ async fn bound_refresh_without_original_key_fails_before_http(
         .client_auth(auth)
         .http_client(http.clone())
         .dpop(
-            DPoP::builder()
+            Dpop::builder()
                 .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
                 .build(),
         )

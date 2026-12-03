@@ -242,7 +242,7 @@ impl ValidatorMetadata {
 
         let include_in_dpop = dpop_supported
             && is_client_error
-            && (attempted_scheme.is_none() || attempted_scheme == Some(TokenType::DPoP));
+            && (attempted_scheme.is_none() || attempted_scheme == Some(TokenType::Dpop));
         let include_in_bearer = bearer_allowed
             && is_client_error
             && (attempted_scheme.is_none() || attempted_scheme == Some(TokenType::Bearer));
@@ -407,11 +407,11 @@ mod tests {
     use super::*;
     use crate::{
         TokenType,
+        core::dpop::DpopProofError,
         error::{Challenge, ChallengeParam, ServerStatus, TokenErrorCode, TokenValidationError},
         introspection::IntrospectionCallError,
         validator::{
-            binding::{DPoPBindingError, MtlsBindingError},
-            dpop_proof::DPoPProofError,
+            binding::{DpopBindingError, MtlsBindingError},
             extract::TokenExtractError,
         },
     };
@@ -550,7 +550,7 @@ mod tests {
         let mut m = meta();
         m.dpop_supported = Some(true);
         m.dpop_bound_access_tokens_required = Some(false);
-        let err = TestError::client(TokenErrorCode::UseDPoPNonce).scheme(TokenType::DPoP);
+        let err = TestError::client(TokenErrorCode::UseDpopNonce).scheme(TokenType::Dpop);
 
         // Regression: a stale-nonce 401 from an unrestricted validator must
         // carry the DPoP challenge with error="use_dpop_nonce" (RFC 9449 §8.2)
@@ -621,7 +621,7 @@ mod tests {
     fn client_error_attempted_dpop_details_only_in_dpop() {
         let mut m = meta();
         m.dpop_signing_alg_values_supported = Some(vec!["ES256".to_string()]);
-        let err = TestError::client(TokenErrorCode::InvalidDPoPProof).scheme(TokenType::DPoP);
+        let err = TestError::client(TokenErrorCode::InvalidDpopProof).scheme(TokenType::Dpop);
 
         assert_eq!(
             m.challenges(Some(&err), None, None),
@@ -649,7 +649,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            m.challenges(Some(&DPoPBindingError::ThumbprintMismatch), None, None),
+            m.challenges(Some(&DpopBindingError::ThumbprintMismatch), None, None),
             vec![
                 "Bearer".to_string(),
                 r#"DPoP error="invalid_dpop_proof", error_description="The DPoP key thumbprint does not match the token binding""#.to_string(),
@@ -657,8 +657,8 @@ mod tests {
         );
         assert_eq!(
             m.challenges(
-                Some(&DPoPBindingError::ProofValidation {
-                    source: DPoPProofError::MissingJwkHeader,
+                Some(&DpopBindingError::ProofValidation {
+                    source: DpopProofError::MissingJwkHeader,
                 }),
                 None,
                 None,

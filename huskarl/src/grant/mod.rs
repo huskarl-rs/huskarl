@@ -58,7 +58,7 @@ pub enum GrantOutcome {
     #[deprecated(
         note = "No longer emitted: completion selects the original DPoP key by thumbprint; unavailable keys produce GrantOutcome::Other. Scheduled for removal in the next breaking release."
     )]
-    DPoPKeyMismatch,
+    DpopKeyMismatch,
     /// The server returned a well-formed error response.
     Rejected,
     /// The response could not be used.
@@ -80,7 +80,7 @@ impl GrantOutcome {
             Self::StateMismatch => "state_mismatch",
             Self::JarmDowngrade => "jarm_downgrade",
             #[allow(deprecated)] // Preserve the legacy label until the variant is removed.
-            Self::DPoPKeyMismatch => "dpop_key_mismatch",
+            Self::DpopKeyMismatch => "dpop_key_mismatch",
             Self::Rejected => "rejected",
             Self::Protocol => "protocol",
             Self::NotConfigured => "not_configured",

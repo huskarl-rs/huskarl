@@ -1763,13 +1763,13 @@ async fn open_breaker_does_not_mask_adjustable_refresh() {
 /// A session-bound grant powers the whole source chain: the internally-built
 /// refresh request signs with the session key (via `to_refresh_grant`), and
 /// the source's resource-server `DPoP` proves against the issued token — the
-/// two things an unbound `SessionKeyedDPoP` template cannot do.
+/// two things an unbound `SessionKeyedDpop` template cannot do.
 #[cfg(not(target_family = "wasm"))]
 #[tokio::test]
 async fn session_bound_grant_powers_source_dpop_and_refresh() {
     use huskarl_crypto_native::asymmetric::signer::{GenerateAlgorithm, PrivateKey};
 
-    use crate::{core::dpop::SessionKeyedDPoP, grant::refresh::RefreshGrant, token::AccessToken};
+    use crate::{core::dpop::SessionKeyedDpop, grant::refresh::RefreshGrant, token::AccessToken};
 
     let http = MockHttpClient::default();
     let grant = RefreshGrant::builder()
@@ -1777,7 +1777,7 @@ async fn session_bound_grant_powers_source_dpop_and_refresh() {
         .client_id("client")
         .http_client(http.clone())
         .client_auth(NoAuth)
-        .dpop(SessionKeyedDPoP::new())
+        .dpop(SessionKeyedDpop::new())
         .build()
         .with_session_dpop_key(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
         .unwrap();
@@ -1797,7 +1797,7 @@ async fn session_bound_grant_powers_source_dpop_and_refresh() {
         r#"{"access_token":"at","token_type":"DPoP"}"#,
     );
     let token = source.token().await.unwrap();
-    let AccessToken::DPoP(at) = token.access_token() else {
+    let AccessToken::Dpop(at) = token.access_token() else {
         panic!("expected a DPoP-bound access token");
     };
 
@@ -1909,7 +1909,7 @@ mod issuance_clock {
         cache::InMemoryTokenCache,
         core::{
             client_auth::{Audience, JwtBearer},
-            dpop::DPoP,
+            dpop::Dpop,
             time::Clock,
         },
     };
@@ -1975,7 +1975,7 @@ mod issuance_clock {
                     .audience(Audience::TargetEndpoint)
                     .build(),
             )
-            .dpop(DPoP::builder().signer(key).build())
+            .dpop(Dpop::builder().signer(key).build())
             .token_endpoint("https://as.example.com/token".parse().unwrap())
             .http_client(http.clone())
             .clock(time.clone())

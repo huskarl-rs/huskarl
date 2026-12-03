@@ -10,7 +10,7 @@ use crate::{
     core::{
         EndpointUrl, Error, OAuthError, OAuthErrorCode, RetryAdvice,
         client_auth::{AuthenticationContext, ClientAuthentication},
-        dpop::{AuthorizationServerDPoP, NoDPoP},
+        dpop::{AuthorizationServerDpop, NoDpop},
         http::HttpClient,
         time::{Clock, PlatformClock, PlatformTimer, Timer},
     },
@@ -65,12 +65,12 @@ pub struct DeviceAuthorizationGrant {
     #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
     client_auth: Arc<dyn ClientAuthentication>,
 
-    /// The `DPoP` signer. Defaults to [`NoDPoP`] (no token sender-constraining).
+    /// The `DPoP` signer. Defaults to [`NoDpop`] (no token sender-constraining).
     #[builder(
-        with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>,
-        default = Arc::new(NoDPoP),
+        with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>,
+        default = Arc::new(NoDpop),
     )]
-    dpop: Arc<dyn AuthorizationServerDPoP>,
+    dpop: Arc<dyn AuthorizationServerDpop>,
 
     /// Minimum delay between token-endpoint polls, in seconds.
     ///
@@ -392,7 +392,7 @@ impl OAuth2ExchangeGrant for DeviceAuthorizationGrant {
         &self.effective_token_endpoint
     }
 
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn AuthorizationServerDpop {
         self.dpop.as_ref()
     }
 
@@ -653,7 +653,7 @@ impl<S: device_authorization_grant_builder::State> DeviceAuthorizationGrantBuild
     ///
     /// Call this before `client_id`, `client_auth`, or `dpop`. These setters
     /// are unavailable afterward, even when the configuration uses
-    /// [`NoDPoP`].
+    /// [`NoDpop`].
     pub fn client(
         self,
         client: &crate::grant::ClientConfiguration,

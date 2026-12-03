@@ -29,7 +29,7 @@ pub(crate) enum AuthorizeError {
     /// configured to prove possession with — a cache wiring bug.
     #[snafu(display("received DPoP token but no DPoP configuration present"))]
     #[classify(no)]
-    MissingDPoPConfiguration,
+    MissingDpopConfiguration,
     /// The generated `DPoP` proof is not a valid HTTP header value.
     #[snafu(display("DPoP proof is not a valid header value"))]
     #[classify(no)]
@@ -125,7 +125,7 @@ impl HttpAuthorizer {
         let mut headers = HeaderMap::new();
 
         match token.access_token() {
-            AccessToken::DPoP(dpop_access_token) => {
+            AccessToken::Dpop(dpop_access_token) => {
                 let Some(proof) = self
                     .cache
                     .resource_server_dpop()
@@ -141,7 +141,7 @@ impl HttpAuthorizer {
                     // A DPoP-bound token paired with a proof implementation
                     // that produces no proof indicates a logic bug in the
                     // cache configuration.
-                    return Err(AuthorizeError::MissingDPoPConfiguration.into());
+                    return Err(AuthorizeError::MissingDpopConfiguration.into());
                 };
 
                 let mut proof_value: HeaderValue = proof
@@ -261,7 +261,7 @@ pub fn extract_dpop_nonce(headers: &HeaderMap) -> Option<String> {
 #[must_use]
 pub fn dpop_resend_advised(status: StatusCode, headers: &HeaderMap) -> bool {
     status == StatusCode::UNAUTHORIZED
-        && challenge::challenge_has_error(headers, &crate::core::OAuthErrorCode::UseDPoPNonce)
+        && challenge::challenge_has_error(headers, &crate::core::OAuthErrorCode::UseDpopNonce)
         && extract_dpop_nonce(headers).is_some()
 }
 
@@ -294,7 +294,7 @@ mod tests {
             })
         }
 
-        // Bearer fake: relies on the `NoDPoP` default for `resource_server_dpop`.
+        // Bearer fake: relies on the `NoDpop` default for `resource_server_dpop`.
 
         fn invalidate(&self) {
             self.invalidated.store(true, Ordering::Relaxed);

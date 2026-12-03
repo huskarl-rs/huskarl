@@ -2,7 +2,7 @@ use http::Method;
 use huskarl::{
     core::{
         client_auth::ClientSecret,
-        dpop::{DPoP, ResourceServerDPoP},
+        dpop::{Dpop, ResourceServerDpop},
         secrets::{EnvVarSecret, encodings::StringEncoding},
         server_metadata::AuthorizationServerMetadata,
     },
@@ -42,7 +42,7 @@ pub async fn main() -> Result<(), snafu::Whatever> {
         .client_id(client_id)
         .http_client(http_client.clone())
         .client_auth(ClientSecret::new(client_secret))
-        .dpop(DPoP::builder().signer(dpop_key).build())
+        .dpop(Dpop::builder().signer(dpop_key).build())
         .build();
 
     let token_response = grant
@@ -60,7 +60,7 @@ pub async fn main() -> Result<(), snafu::Whatever> {
 
     let resource_server_dpop = grant.dpop().to_resource_server_dpop();
 
-    let AccessToken::DPoP(dpop_token) = access_token else {
+    let AccessToken::Dpop(dpop_token) = access_token else {
         println!("Expected response to be a DPoP token");
         return Ok(());
     };

@@ -5,7 +5,7 @@ use snafu::Snafu;
 
 use crate::{
     crypto::signer::AsymmetricJwsSignerSelector,
-    dpop::{AuthorizationServerDPoP, ResourceServerDPoP},
+    dpop::{AuthorizationServerDpop, ResourceServerDpop},
     error::Error,
     platform::MaybeSendBoxFuture,
     secrets::SecretString,
@@ -14,15 +14,15 @@ use crate::{
 /// The no-op `DPoP` implementation, used when `DPoP` is disabled — tokens are
 /// not sender-constrained.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct NoDPoP;
+pub struct NoDpop;
 
-impl super::sealed::Sealed for NoDPoP {}
+impl super::sealed::Sealed for NoDpop {}
 
 /// A `DPoP` proof was required, but `DPoP` is not configured.
 #[derive(Debug, Clone, Copy, Default, Snafu)]
-pub struct DPoPNotConfigured;
+pub struct DpopNotConfigured;
 
-impl AuthorizationServerDPoP for NoDPoP {
+impl AuthorizationServerDpop for NoDpop {
     fn update_nonce(&self, _nonce: String) {}
 
     fn get_current_thumbprint(&self) -> MaybeSendBoxFuture<'_, Option<String>> {
@@ -38,7 +38,7 @@ impl AuthorizationServerDPoP for NoDPoP {
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>> {
         Box::pin(async move {
             if dpop_jkt.is_some() {
-                Err(DPoPNotConfiguredSnafu.build().into())
+                Err(DpopNotConfiguredSnafu.build().into())
             } else {
                 Ok(None)
             }
@@ -56,27 +56,27 @@ impl AuthorizationServerDPoP for NoDPoP {
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>> {
         Box::pin(async move {
             if dpop_jkt.is_some() || code_hash.is_some() {
-                Err(DPoPNotConfiguredSnafu.build().into())
+                Err(DpopNotConfiguredSnafu.build().into())
             } else {
                 Ok(None)
             }
         })
     }
 
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP> {
-        Arc::new(NoDPoP)
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop> {
+        Arc::new(NoDpop)
     }
 
     fn with_session_key(
         &self,
         _signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error> {
-        // DPoP is disabled here; a per-session key needs SessionKeyedDPoP.
-        Err(super::implementation::DPoPKeyError::DPoPNotEnabled.into())
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error> {
+        // DPoP is disabled here; a per-session key needs SessionKeyedDpop.
+        Err(super::implementation::DpopKeyError::DpopNotEnabled.into())
     }
 }
 
-impl ResourceServerDPoP for NoDPoP {
+impl ResourceServerDpop for NoDpop {
     fn update_nonce(&self, _uri: &Uri, _nonce: String) {}
 
     fn proof_at<'a>(
@@ -87,20 +87,20 @@ impl ResourceServerDPoP for NoDPoP {
         _dpop_jkt: &'a str,
         _now: jiff::Timestamp,
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>> {
-        Box::pin(async { Err(DPoPNotConfiguredSnafu.build().into()) })
+        Box::pin(async { Err(DpopNotConfiguredSnafu.build().into()) })
     }
 }
 
 // This single-shape cause always establishes a terminal classification.
-impl crate::error::propagation::Cause for DPoPNotConfigured {
+impl crate::error::propagation::Cause for DpopNotConfigured {
     fn origin(&self) -> crate::error::propagation::Origin<'_> {
         crate::error::propagation::Origin::Establishes(crate::error::RetryAdvice::No.into())
     }
 }
 
-impl From<DPoPNotConfigured> for Error {
+impl From<DpopNotConfigured> for Error {
     #[track_caller]
-    fn from(source: DPoPNotConfigured) -> Self {
+    fn from(source: DpopNotConfigured) -> Self {
         Self::from_cause(source)
     }
 }
@@ -111,7 +111,7 @@ mod tests {
 
     #[tokio::test]
     async fn erased_no_dpop_dispatches() {
-        let dpop: Arc<dyn AuthorizationServerDPoP> = Arc::new(NoDPoP);
+        let dpop: Arc<dyn AuthorizationServerDpop> = Arc::new(NoDpop);
         let uri = Uri::from_static("https://as.example/token");
 
         let proof = dpop

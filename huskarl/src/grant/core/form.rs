@@ -7,7 +7,7 @@ use snafu::prelude::*;
 use crate::core::{
     Error, OAuthError, RetryAdvice,
     client_auth::AuthenticationParams,
-    dpop::AuthorizationServerDPoP,
+    dpop::AuthorizationServerDpop,
     http::{FailedResponse, HttpClient, Idempotency, TruncatedBody},
     oauth_form,
     time::Clock,
@@ -26,7 +26,7 @@ pub(crate) struct OAuth2FormRequest<'a, F: Serialize> {
     /// Client-authentication headers and form fields to merge into the request.
     auth_params: AuthenticationParams<'a>,
     /// `DPoP` implementation used to create a proof for this request.
-    dpop: &'a dyn AuthorizationServerDPoP,
+    dpop: &'a dyn AuthorizationServerDpop,
     /// Public-key thumbprint to request a DPoP-bound token with, when needed by
     /// the grant.
     dpop_jkt: Option<&'a str>,
@@ -421,7 +421,7 @@ macro_rules! with_dpop_nonce_retry {
         // the extension trait in scope.
         if let Err(ref e) = result
             && $crate::core::Error::verdict(e).is_some_and(|verdict| {
-                *verdict.code() == $crate::core::OAuthErrorCode::UseDPoPNonce
+                *verdict.code() == $crate::core::OAuthErrorCode::UseDpopNonce
             })
         {
             #[cfg(feature = "tracing")]
@@ -534,8 +534,8 @@ mod tests {
     #[case::dead_credential("invalid_grant", OAuthErrorCode::InvalidGrant)]
     #[case::bad_scope("invalid_scope", OAuthErrorCode::InvalidScope)]
     #[case::bad_client_auth("invalid_client", OAuthErrorCode::InvalidClient)]
-    #[case::dpop_proof("invalid_dpop_proof", OAuthErrorCode::InvalidDPoPProof)]
-    #[case::dpop_nonce("use_dpop_nonce", OAuthErrorCode::UseDPoPNonce)]
+    #[case::dpop_proof("invalid_dpop_proof", OAuthErrorCode::InvalidDpopProof)]
+    #[case::dpop_nonce("use_dpop_nonce", OAuthErrorCode::UseDpopNonce)]
     #[case::device_polling("authorization_pending", OAuthErrorCode::AuthorizationPending)]
     #[case::grant_not_permitted("unauthorized_client", OAuthErrorCode::UnauthorizedClient)]
     #[case::extension("something_bespoke", OAuthErrorCode::from("something_bespoke"))]
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(err.retry_advice(), RetryAdvice::No);
         assert!(
             err.verdict()
-                .is_some_and(|v| *v.code() == crate::core::OAuthErrorCode::UseDPoPNonce)
+                .is_some_and(|v| *v.code() == crate::core::OAuthErrorCode::UseDpopNonce)
         );
     }
 }

@@ -12,7 +12,7 @@ use snafu::prelude::*;
 
 use crate::{
     crypto::signer::{AsymmetricJwsSigner, AsymmetricJwsSignerSelector},
-    dpop::{AuthorizationServerDPoP, ResourceServerDPoP},
+    dpop::{AuthorizationServerDpop, ResourceServerDpop},
     error::Error,
     jwt::Jwt,
     platform::MaybeSendBoxFuture,
@@ -22,7 +22,7 @@ use crate::{
 // Used internally to track the origin value for a Uri (nonces are matched by origin).
 type Origin = (Option<Scheme>, Option<String>, Option<u16>);
 
-impl super::sealed::Sealed for DPoP {}
+impl super::sealed::Sealed for Dpop {}
 
 /// Generates authorization-server `DPoP` proofs (RFC 9449), backed by an
 /// asymmetric signer.
@@ -31,7 +31,7 @@ impl super::sealed::Sealed for DPoP {}
 /// requests that carry them; the key it signs with is the one the tokens are
 /// bound to.
 #[derive(Debug, Clone, Builder)]
-pub struct DPoP {
+pub struct Dpop {
     /// Selector for the asymmetric key that signs authorization-server proofs.
     #[builder(with = |signer: impl AsymmetricJwsSignerSelector + 'static| Arc::new(signer) as Arc<dyn AsymmetricJwsSignerSelector>)]
     signer: Arc<dyn AsymmetricJwsSignerSelector>,
@@ -39,7 +39,7 @@ pub struct DPoP {
     nonce: Arc<Mutex<Option<Arc<String>>>>,
 }
 
-impl DPoP {
+impl Dpop {
     fn create_proof<'a>(
         &'a self,
         method: &'a Method,
@@ -57,21 +57,21 @@ impl DPoP {
                 .clone();
 
             let Some(dpop_jkt) = dpop_jkt else {
-                return Err(Error::from(DPoPKeyError::NoThumbprint));
+                return Err(Error::from(DpopKeyError::NoThumbprint));
             };
 
             let signer = self
                 .signer
                 .select_signer_by_thumbprint(dpop_jkt)
                 .await
-                .ok_or_else(|| Error::from(DPoPKeyError::NoMatchingKey))?;
+                .ok_or_else(|| Error::from(DpopKeyError::NoMatchingKey))?;
 
             sign_proof(&*signer, now, method, uri, None, nonce, code_hash).await
         })
     }
 }
 
-impl AuthorizationServerDPoP for DPoP {
+impl AuthorizationServerDpop for Dpop {
     fn update_nonce(&self, nonce: String) {
         // If the lock is poisoned (a thread panicked while holding it), we recover
         // the guard and proceed. A stale nonce just causes the server to reject the
@@ -113,8 +113,8 @@ impl AuthorizationServerDPoP for DPoP {
         self.create_proof(method, uri, dpop_jkt, code_hash, now)
     }
 
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP> {
-        Arc::new(ResourceDPoP {
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop> {
+        Arc::new(ResourceDpop {
             signer: self.signer.clone(),
             nonces: Arc::default(),
         })
@@ -123,36 +123,36 @@ impl AuthorizationServerDPoP for DPoP {
     fn with_session_key(
         &self,
         _signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error> {
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error> {
         // A fixed-key grant must not be silently overridden with a session key.
-        Err(Error::from(DPoPKeyError::FixedKeyOverride))
+        Err(Error::from(DpopKeyError::FixedKeyOverride))
     }
 }
 
 /// Authorization-server `DPoP` holding only the shared, server-scoped nonce
 /// (RFC 9449); the signing key is bound per session with
-/// [`with_session_key`](AuthorizationServerDPoP::with_session_key) (the
+/// [`with_session_key`](AuthorizationServerDpop::with_session_key) (the
 /// grants' `with_session_dpop_key`).
 ///
 /// Lets a multi-tenant client keep one grant per authorization server with a
 /// distinct key per user session, all sharing this nonce. Using the template
 /// directly without binding a key fails on first proof.
 #[derive(Debug, Clone, Default)]
-pub struct SessionKeyedDPoP {
+pub struct SessionKeyedDpop {
     nonce: Arc<Mutex<Option<Arc<String>>>>,
 }
 
-impl SessionKeyedDPoP {
-    /// Creates a `SessionKeyedDPoP` with a fresh, empty shared nonce.
+impl SessionKeyedDpop {
+    /// Creates a `SessionKeyedDpop` with a fresh, empty shared nonce.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-impl super::sealed::Sealed for SessionKeyedDPoP {}
+impl super::sealed::Sealed for SessionKeyedDpop {}
 
-impl AuthorizationServerDPoP for SessionKeyedDPoP {
+impl AuthorizationServerDpop for SessionKeyedDpop {
     fn update_nonce(&self, nonce: String) {
         let _ = self
             .nonce
@@ -174,7 +174,7 @@ impl AuthorizationServerDPoP for SessionKeyedDPoP {
         _now: jiff::Timestamp,
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>> {
         // Reached only when no per-session key was bound.
-        Box::pin(async { Err(Error::from(DPoPKeyError::NoSessionKey)) })
+        Box::pin(async { Err(Error::from(DpopKeyError::NoSessionKey)) })
     }
 
     #[cfg(feature = "experimental-oidc-key-binding")]
@@ -187,35 +187,35 @@ impl AuthorizationServerDPoP for SessionKeyedDPoP {
         _now: jiff::Timestamp,
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>> {
         // Reached only when no per-session key was bound.
-        Box::pin(async { Err(Error::from(DPoPKeyError::NoSessionKey)) })
+        Box::pin(async { Err(Error::from(DpopKeyError::NoSessionKey)) })
     }
 
-    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDPoP> {
+    fn to_resource_server_dpop(&self) -> Arc<dyn ResourceServerDpop> {
         // Resource-server proofs come from the keyed `DPoP` produced by
         // `with_session_key`, not from the unkeyed session template.
-        Arc::new(SessionKeyedResourceDPoP)
+        Arc::new(SessionKeyedResourceDpop)
     }
 
     fn with_session_key(
         &self,
         signer: Arc<dyn AsymmetricJwsSignerSelector>,
-    ) -> Result<Arc<dyn AuthorizationServerDPoP>, Error> {
-        Ok(Arc::new(DPoP {
+    ) -> Result<Arc<dyn AuthorizationServerDpop>, Error> {
+        Ok(Arc::new(Dpop {
             signer,
             nonce: Arc::clone(&self.nonce), // shared per-server nonce
         }))
     }
 }
 
-/// Placeholder resource-server `DPoP` for a [`SessionKeyedDPoP`] with no key
-/// bound. Per-session resource-server proofs come from the keyed [`DPoP`] that
-/// [`SessionKeyedDPoP::with_session_key`] produces, not from this object.
+/// Placeholder resource-server `DPoP` for a [`SessionKeyedDpop`] with no key
+/// bound. Per-session resource-server proofs come from the keyed [`Dpop`] that
+/// [`SessionKeyedDpop::with_session_key`] produces, not from this object.
 #[derive(Debug, Clone, Copy, Default)]
-struct SessionKeyedResourceDPoP;
+struct SessionKeyedResourceDpop;
 
-impl super::sealed::Sealed for SessionKeyedResourceDPoP {}
+impl super::sealed::Sealed for SessionKeyedResourceDpop {}
 
-impl ResourceServerDPoP for SessionKeyedResourceDPoP {
+impl ResourceServerDpop for SessionKeyedResourceDpop {
     fn update_nonce(&self, _uri: &Uri, _nonce: String) {}
 
     fn proof_at<'a>(
@@ -226,16 +226,16 @@ impl ResourceServerDPoP for SessionKeyedResourceDPoP {
         _dpop_jkt: &'a str,
         _now: jiff::Timestamp,
     ) -> MaybeSendBoxFuture<'a, Result<Option<SecretString>, Error>> {
-        Box::pin(async { Err(Error::from(DPoPKeyError::NoSessionKey)) })
+        Box::pin(async { Err(Error::from(DpopKeyError::NoSessionKey)) })
     }
 }
 
-impl super::sealed::Sealed for ResourceDPoP {}
+impl super::sealed::Sealed for ResourceDpop {}
 
 /// Generates `DPoP` proofs for resource-server requests, each bound to a
 /// `DPoP`-bound access token (RFC 9449).
 #[derive(Debug, Clone, Builder)]
-pub struct ResourceDPoP {
+pub struct ResourceDpop {
     /// Selector for the asymmetric key that signs resource-server proofs.
     #[builder(with = |signer: impl AsymmetricJwsSignerSelector + 'static| Arc::new(signer) as Arc<dyn AsymmetricJwsSignerSelector>)]
     signer: Arc<dyn AsymmetricJwsSignerSelector>,
@@ -247,7 +247,7 @@ pub struct ResourceDPoP {
     nonces: Arc<RwLock<HashMap<Origin, Arc<String>>>>,
 }
 
-impl ResourceServerDPoP for ResourceDPoP {
+impl ResourceServerDpop for ResourceDpop {
     fn update_nonce(&self, uri: &Uri, nonce: String) {
         let origin = origin_from_uri(uri);
         // If the lock is poisoned (a thread panicked while holding it), we recover
@@ -282,7 +282,7 @@ impl ResourceServerDPoP for ResourceDPoP {
                 .signer
                 .select_signer_by_thumbprint(dpop_jkt)
                 .await
-                .ok_or_else(|| Error::from(DPoPKeyError::NoMatchingKey))?;
+                .ok_or_else(|| Error::from(DpopKeyError::NoMatchingKey))?;
 
             sign_proof(
                 &*signer,
@@ -301,7 +301,7 @@ impl ResourceServerDPoP for ResourceDPoP {
 /// The cause of a `DPoP` key-selection failure.
 #[derive(Debug, snafu::Snafu, huskarl_macros::Classify)]
 #[non_exhaustive]
-pub(crate) enum DPoPKeyError {
+pub(crate) enum DpopKeyError {
     /// No JWK thumbprint was provided for the proof.
     #[snafu(display("no JWK thumbprint provided for proof"))]
     #[classify(no)]
@@ -313,13 +313,13 @@ pub(crate) enum DPoPKeyError {
     /// A per-session key was bound, but this `DPoP` is not session-keyed.
     #[snafu(display(
         "a per-session DPoP key was bound, but this grant is configured with a fixed DPoP key; \
-         configure SessionKeyedDPoP to accept per-session keys"
+         configure SessionKeyedDpop to accept per-session keys"
     ))]
     #[classify(no)]
     FixedKeyOverride,
-    /// A `SessionKeyedDPoP` template was used directly, without a key bound.
+    /// A `SessionKeyedDpop` template was used directly, without a key bound.
     #[snafu(display(
-        "SessionKeyedDPoP has no key bound; bind a per-session key first (the grant's \
+        "SessionKeyedDpop has no key bound; bind a per-session key first (the grant's \
          with_session_dpop_key)"
     ))]
     #[classify(no)]
@@ -327,10 +327,10 @@ pub(crate) enum DPoPKeyError {
     /// `DPoP` is disabled on this grant, so a per-session key has nowhere to go.
     #[snafu(display(
         "a per-session DPoP key was bound, but DPoP is not enabled on this grant; \
-         configure it with SessionKeyedDPoP"
+         configure it with SessionKeyedDpop"
     ))]
     #[classify(no)]
-    DPoPNotEnabled,
+    DpopNotEnabled,
     /// The request URI could not be normalized for the `htu` claim.
     #[snafu(display("normalizing URI for DPoP proof"))]
     #[classify(no)]
@@ -358,7 +358,7 @@ async fn sign_proof(
     code_hash: Option<&str>,
 ) -> Result<Option<SecretString>, Error> {
     #[derive(Debug, Clone, Serialize)]
-    struct DPoPClaims<'a> {
+    struct DpopClaims<'a> {
         htm: &'a str,
         htu: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -369,7 +369,7 @@ async fn sign_proof(
         nonce: Option<Arc<String>>,
     }
 
-    let extra_claims = DPoPClaims {
+    let extra_claims = DpopClaims {
         htm: htm.as_str(),
         htu: normalize_uri_for_dpop(htu)
             .context(NormalizingUriSnafu)?
@@ -427,7 +427,7 @@ mod tests {
         crypto::signer::{
             AsymmetricJwsSigner, AsymmetricJwsSignerSelector, JwsSigner, JwsSignerSelector,
         },
-        dpop::{AuthorizationServerDPoP, ResourceServerDPoP},
+        dpop::{AuthorizationServerDpop, ResourceServerDpop},
         jwk::{EcPublicKey, PublicJwk},
         platform::MaybeSendBoxFuture,
     };
@@ -506,15 +506,15 @@ mod tests {
         let jwk = mock_public_jwk();
         let thumbprint = jwk.thumbprint();
         let signer = MockAsymmetricJwsSigner { jwk };
-        let fixed = DPoP::builder().signer(signer.clone()).build();
-        let session = SessionKeyedDPoP::new()
+        let fixed = Dpop::builder().signer(signer.clone()).build();
+        let session = SessionKeyedDpop::new()
             .with_session_key(Arc::new(signer.clone()))
             .unwrap();
-        let direct_resource = ResourceDPoP::builder().signer(signer).build();
+        let direct_resource = ResourceDpop::builder().signer(signer).build();
         let uri: Uri = "https://example.com/resource".parse().unwrap();
         let token = SecretString::new("token");
         for expected in [1_000, 1_010] {
-            for dpop in [&fixed as &dyn AuthorizationServerDPoP, session.as_ref()] {
+            for dpop in [&fixed as &dyn AuthorizationServerDpop, session.as_ref()] {
                 let proof = dpop
                     .proof_at(&Method::POST, &uri, Some(&thumbprint), time.now())
                     .await
@@ -587,14 +587,14 @@ mod tests {
         assert_ne!(hash, hash_access_token_for_dpop("other-token"));
     }
 
-    // --- DPoP::proof ---
+    // --- Dpop::proof ---
 
     #[tokio::test]
     async fn dpop_proof_success() {
         let jwk = mock_public_jwk();
         let thumbprint = jwk.thumbprint();
         let signer = MockAsymmetricJwsSigner { jwk };
-        let dpop = DPoP::builder().signer(signer).build();
+        let dpop = Dpop::builder().signer(signer).build();
 
         let uri: Uri = "https://auth.example.com/token?foo=bar".parse().unwrap();
         let result = dpop
@@ -635,7 +635,7 @@ mod tests {
         let signer = MockAsymmetricJwsSigner {
             jwk: mock_public_jwk(),
         };
-        let dpop = DPoP::builder().signer(signer).build();
+        let dpop = Dpop::builder().signer(signer).build();
         let uri: Uri = "https://auth.example.com/token".parse().unwrap();
 
         let err = dpop
@@ -650,7 +650,7 @@ mod tests {
         let signer = MockAsymmetricJwsSigner {
             jwk: mock_public_jwk(),
         };
-        let dpop = DPoP::builder().signer(signer).build();
+        let dpop = Dpop::builder().signer(signer).build();
         let uri: Uri = "https://auth.example.com/token".parse().unwrap();
 
         let err = dpop
@@ -670,7 +670,7 @@ mod tests {
         let jwk = mock_public_jwk();
         let thumbprint = jwk.thumbprint();
         let signer = MockAsymmetricJwsSigner { jwk };
-        let dpop = DPoP::builder().signer(signer).build();
+        let dpop = Dpop::builder().signer(signer).build();
 
         dpop.update_nonce("server-nonce-123".into());
 
@@ -691,14 +691,14 @@ mod tests {
         assert_eq!(claims["nonce"], "server-nonce-123");
     }
 
-    // --- ResourceDPoP ---
+    // --- ResourceDpop ---
 
     #[tokio::test]
     async fn resource_dpop_proof_has_ath() {
         let jwk = mock_public_jwk();
         let thumbprint = jwk.thumbprint();
         let signer = MockAsymmetricJwsSigner { jwk };
-        let dpop = DPoP::builder().signer(signer).build();
+        let dpop = Dpop::builder().signer(signer).build();
         let resource_dpop = dpop.to_resource_server_dpop();
 
         let uri: Uri = "https://api.example.com/resource".parse().unwrap();
@@ -728,7 +728,7 @@ mod tests {
         let jwk = mock_public_jwk();
         let thumbprint = jwk.thumbprint();
         let signer = MockAsymmetricJwsSigner { jwk };
-        let dpop = DPoP::builder().signer(signer).build();
+        let dpop = Dpop::builder().signer(signer).build();
         let resource_dpop = dpop.to_resource_server_dpop();
 
         let uri1: Uri = "https://api1.example.com/resource".parse().unwrap();
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(claims2["nonce"], "nonce-2");
     }
 
-    // --- SessionKeyedDPoP ---
+    // --- SessionKeyedDpop ---
 
     #[tokio::test]
     async fn session_keyed_dpop_binds_session_key() {
@@ -781,7 +781,7 @@ mod tests {
         let signer: Arc<dyn AsymmetricJwsSignerSelector> =
             Arc::new(MockAsymmetricJwsSigner { jwk });
 
-        let session = SessionKeyedDPoP::new();
+        let session = SessionKeyedDpop::new();
         // No key until one is bound.
         assert!(session.get_current_thumbprint().await.is_none());
 
@@ -811,7 +811,7 @@ mod tests {
         let jwk = mock_public_jwk();
         let thumbprint = jwk.thumbprint();
 
-        let session = SessionKeyedDPoP::new();
+        let session = SessionKeyedDpop::new();
         let a = session
             .with_session_key(Arc::new(MockAsymmetricJwsSigner { jwk: jwk.clone() }))
             .unwrap();
@@ -842,7 +842,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_keyed_dpop_without_key_errors() {
-        let session = SessionKeyedDPoP::new();
+        let session = SessionKeyedDpop::new();
         let uri: Uri = "https://auth.example.com/token".parse().unwrap();
         let _err = session
             .proof_at(
@@ -860,7 +860,7 @@ mod tests {
         let session_key: Arc<dyn AsymmetricJwsSignerSelector> = Arc::new(MockAsymmetricJwsSigner {
             jwk: mock_public_jwk(),
         });
-        let dpop = DPoP::builder()
+        let dpop = Dpop::builder()
             .signer(MockAsymmetricJwsSigner {
                 jwk: mock_public_jwk(),
             })
@@ -875,7 +875,7 @@ mod tests {
         let session_key: Arc<dyn AsymmetricJwsSignerSelector> = Arc::new(MockAsymmetricJwsSigner {
             jwk: mock_public_jwk(),
         });
-        let _err = crate::dpop::NoDPoP
+        let _err = crate::dpop::NoDpop
             .with_session_key(session_key)
             .err()
             .unwrap();

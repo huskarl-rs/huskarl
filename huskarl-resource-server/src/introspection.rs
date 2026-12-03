@@ -153,8 +153,8 @@ impl TokenIntrospection {
         clock: Arc<dyn Clock>,
         /// Clock-skew leeway for the RFC 9701 response JWT's temporal checks.
         /// Defaults to
-        /// [`DEFAULT_CLOCK_LEEWAY`](crate::validator::DEFAULT_CLOCK_LEEWAY).
-        #[builder(default = crate::validator::DEFAULT_CLOCK_LEEWAY)]
+        /// [`DEFAULT_CLOCK_LEEWAY`](crate::core::jwt::validator::DEFAULT_CLOCK_LEEWAY).
+        #[builder(default = crate::core::jwt::validator::DEFAULT_CLOCK_LEEWAY)]
         clock_leeway: crate::core::platform::Duration,
     ) -> Result<Self, Error> {
         #[cfg(feature = "default-jws-verifier-platform")]

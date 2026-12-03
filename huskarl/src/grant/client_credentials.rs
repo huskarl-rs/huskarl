@@ -17,7 +17,7 @@ use crate::{
     core::{
         EndpointUrl, Error,
         client_auth::ClientAuthentication,
-        dpop::{AuthorizationServerDPoP, NoDPoP},
+        dpop::{AuthorizationServerDpop, NoDpop},
         http::HttpClient,
         platform::MaybeSendBoxFuture,
         time::{Clock, PlatformClock},
@@ -75,12 +75,12 @@ pub struct ClientCredentialsGrant {
     #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
     client_auth: Arc<dyn ClientAuthentication>,
 
-    /// The `DPoP` signer. Defaults to [`NoDPoP`] (no token sender-constraining).
+    /// The `DPoP` signer. Defaults to [`NoDpop`] (no token sender-constraining).
     #[builder(
-        with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>,
-        default = Arc::new(NoDPoP),
+        with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>,
+        default = Arc::new(NoDpop),
     )]
-    dpop: Arc<dyn AuthorizationServerDPoP>,
+    dpop: Arc<dyn AuthorizationServerDpop>,
 
     /// The authorization server's issuer identifier, when known.
     ///
@@ -153,7 +153,7 @@ impl OAuth2ExchangeGrant for ClientCredentialsGrant {
         &self.effective_token_endpoint
     }
 
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn AuthorizationServerDpop {
         self.dpop.as_ref()
     }
 
@@ -262,7 +262,7 @@ impl<S: client_credentials_grant_builder::State> ClientCredentialsGrantBuilder<S
     ///
     /// Call this before `client_id`, `client_auth`, or `dpop`. These setters
     /// are unavailable afterward, even when the configuration uses
-    /// [`NoDPoP`].
+    /// [`NoDpop`].
     pub fn client(
         self,
         client: &crate::grant::ClientConfiguration,
@@ -295,7 +295,7 @@ mod tests {
     use serde_json::json;
 
     use crate::{
-        core::{client_auth::NoAuth, dpop::DPoP},
+        core::{client_auth::NoAuth, dpop::Dpop},
         grant::client_credentials::{ClientCredentialsGrant, ClientCredentialsGrantParameters},
         token::AccessToken,
     };
@@ -387,7 +387,7 @@ mod tests {
             .http_client(http_client())
             .client_auth(NoAuth)
             .dpop(
-                DPoP::builder()
+                Dpop::builder()
                     .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
                     .build(),
             )
@@ -417,7 +417,7 @@ mod tests {
         mock.assert();
         let response = response.unwrap();
 
-        assert!(matches!(response.access_token(), AccessToken::DPoP(_)));
+        assert!(matches!(response.access_token(), AccessToken::Dpop(_)));
         assert_eq!(
             response.access_token().token().expose_secret(),
             "access_token"

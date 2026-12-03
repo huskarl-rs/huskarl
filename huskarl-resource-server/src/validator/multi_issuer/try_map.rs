@@ -577,7 +577,7 @@ mod tests {
         let make = || MultiIssuerError::Validation {
             issuer: "configured-issuer".into(),
             error: Box::new(ValidateHeadersError::InvalidJwt {
-                token_type: TokenType::DPoP,
+                token_type: TokenType::Dpop,
                 source: JwtValidationError::UnsignedToken,
             }),
         };
@@ -585,7 +585,7 @@ mod tests {
             TryMapError::<MultiIssuerError, MultiIssuerError>::Validation(make()),
             TryMapError::Mapping(make()),
         ] {
-            assert_eq!(error.attempted_scheme(), Some(TokenType::DPoP));
+            assert_eq!(error.attempted_scheme(), Some(TokenType::Dpop));
             assert_eq!(error.issuer(), Some("configured-issuer"));
             assert_eq!(
                 error.validation_outcome(&error.challenge()),

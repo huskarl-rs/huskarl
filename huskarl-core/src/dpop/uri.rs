@@ -1,8 +1,15 @@
-//! RFC 3986 §6.2.2/§6.2.3 normalization for server-side `DPoP` binding.
+//! RFC 3986 §6.2.2/§6.2.3 normalization for server-side `DPoP` `htu` matching.
 
 use http::Uri;
 
-pub(super) fn htu_matches(htu: &str, request: &Uri) -> bool {
+/// Checks whether a `DPoP` proof's `htu` claim matches the request's target URI
+/// after RFC 3986 §6.2.2/§6.2.3 normalization (RFC 9449 §4.3).
+///
+/// Rejects `htu` values containing query (`?`) or fragment (`#`) components
+/// (forbidden by RFC 9449 §4.2), while ignoring any query or fragment on
+/// `request`.
+#[must_use]
+pub fn htu_matches(htu: &str, request: &Uri) -> bool {
     // RFC 9449 §4.2 forbids query and fragment components in the claim.
     // Check before parsing: `http::Uri` can discard a fragment.
     if htu.contains(['?', '#']) {

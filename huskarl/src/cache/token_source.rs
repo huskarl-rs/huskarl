@@ -6,7 +6,7 @@ use crate::{
     cache::TokenError,
     core::{
         Error,
-        dpop::{NoDPoP, ResourceServerDPoP},
+        dpop::{NoDpop, ResourceServerDpop},
         platform::{MaybeSendBoxFuture, MaybeSendSync},
     },
     grant::core::TokenResponse,
@@ -61,10 +61,10 @@ pub trait TokenSource: MaybeSendSync {
     /// the token's `jkt` is that key's thumbprint. The source that issues such
     /// tokens is exactly the thing that owns the matching proof key, so keeping
     /// the two together guarantees the key and the `jkt` agree. Defaults to a
-    /// no-op binding ([`NoDPoP`]); a source that issues `DPoP`-bound tokens
+    /// no-op binding ([`NoDpop`]); a source that issues `DPoP`-bound tokens
     /// (e.g. [`GrantTokenSource`](crate::cache::GrantTokenSource)) overrides it.
-    fn resource_server_dpop(&self) -> &dyn ResourceServerDPoP {
-        &NoDPoP
+    fn resource_server_dpop(&self) -> &dyn ResourceServerDpop {
+        &NoDpop
     }
 
     /// Drops any memoized token, forcing the next [`token`](Self::token) call to
@@ -109,7 +109,7 @@ macro_rules! forward_token_source {
                 (**self).clock()
             }
 
-            fn resource_server_dpop(&self) -> &dyn ResourceServerDPoP {
+            fn resource_server_dpop(&self) -> &dyn ResourceServerDpop {
                 (**self).resource_server_dpop()
             }
 

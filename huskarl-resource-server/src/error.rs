@@ -210,10 +210,10 @@ impl Challenge {
             TokenValidationError::Client(TokenErrorCode::InvalidRequest) => {
                 ValidationOutcome::ExtractError
             }
-            TokenValidationError::Client(TokenErrorCode::InvalidDPoPProof) => {
+            TokenValidationError::Client(TokenErrorCode::InvalidDpopProof) => {
                 ValidationOutcome::BindingError
             }
-            TokenValidationError::Client(TokenErrorCode::UseDPoPNonce) => {
+            TokenValidationError::Client(TokenErrorCode::UseDpopNonce) => {
                 ValidationOutcome::NonceRequired
             }
             TokenValidationError::Client(_) => ValidationOutcome::InvalidToken,
@@ -309,12 +309,9 @@ pub enum TokenErrorCode {
     /// The token has insufficient scope for the requested resource. Respond with HTTP 403.
     InsufficientScope,
     /// The `DPoP` proof is invalid. Respond with HTTP 401 (RFC 9449).
-    // `snake_case` would mangle the `DPoP` acronym, so spell it out.
-    #[strum(serialize = "invalid_dpop_proof")]
-    InvalidDPoPProof,
+    InvalidDpopProof,
     /// A `DPoP` nonce is required. Respond with HTTP 401 (RFC 9449).
-    #[strum(serialize = "use_dpop_nonce")]
-    UseDPoPNonce,
+    UseDpopNonce,
     /// The token was obtained with insufficient user authentication strength.
     /// Respond with HTTP 401 (RFC 9470).
     InsufficientUserAuthentication,
@@ -333,8 +330,8 @@ impl TokenErrorCode {
         match self {
             Self::InvalidRequest => http::StatusCode::BAD_REQUEST,
             Self::InvalidToken
-            | Self::InvalidDPoPProof
-            | Self::UseDPoPNonce
+            | Self::InvalidDpopProof
+            | Self::UseDpopNonce
             | Self::InsufficientUserAuthentication => http::StatusCode::UNAUTHORIZED,
             Self::InsufficientScope => http::StatusCode::FORBIDDEN,
         }
@@ -634,12 +631,10 @@ mod tests {
     // Equivalent JWT checks use the same wording for tokens and DPoP proofs.
     #[test]
     fn jwt_and_dpop_descriptions_agree() {
-        use crate::{
-            core::{
-                jwt::{JwsParseError, validator::JwtValidationError as E},
-                platform::SystemTime,
-            },
-            validator::dpop_proof::DPoPProofError,
+        use crate::core::{
+            dpop::DpopProofError,
+            jwt::{JwsParseError, validator::JwtValidationError as E},
+            platform::SystemTime,
         };
 
         let errors: &[fn() -> E] = &[
@@ -671,7 +666,7 @@ mod tests {
         ];
         for make in errors {
             let token = make().challenge().description.unwrap();
-            let proof = DPoPProofError::InvalidProof { source: make() }
+            let proof = DpopProofError::InvalidProof { source: make() }
                 .error_description()
                 .unwrap();
             assert_eq!(token.replace("access token", "DPoP proof"), proof);
@@ -723,8 +718,8 @@ mod tests {
         (TokenErrorCode::InvalidRequest, "invalid_request"),
         (TokenErrorCode::InvalidToken, "invalid_token"),
         (TokenErrorCode::InsufficientScope, "insufficient_scope"),
-        (TokenErrorCode::InvalidDPoPProof, "invalid_dpop_proof"),
-        (TokenErrorCode::UseDPoPNonce, "use_dpop_nonce"),
+        (TokenErrorCode::InvalidDpopProof, "invalid_dpop_proof"),
+        (TokenErrorCode::UseDpopNonce, "use_dpop_nonce"),
         (
             TokenErrorCode::InsufficientUserAuthentication,
             "insufficient_user_authentication",

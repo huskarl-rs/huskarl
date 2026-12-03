@@ -18,7 +18,7 @@ use crate::{
         EndpointUrl, Error,
         client_auth::ClientAuthentication,
         crypto::signer::AsymmetricJwsSignerSelector,
-        dpop::{AuthorizationServerDPoP, NoDPoP},
+        dpop::{AuthorizationServerDpop, NoDpop},
         http::HttpClient,
         secrets::SecretString,
         time::{Clock, PlatformClock},
@@ -70,12 +70,12 @@ pub struct RefreshGrant {
     #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
     client_auth: Option<Arc<dyn ClientAuthentication>>,
 
-    /// The `DPoP` signer. Defaults to [`NoDPoP`] (no token sender-constraining).
+    /// The `DPoP` signer. Defaults to [`NoDpop`] (no token sender-constraining).
     #[builder(
-        with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>,
-        default = Arc::new(NoDPoP),
+        with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>,
+        default = Arc::new(NoDpop),
     )]
-    dpop: Arc<dyn AuthorizationServerDPoP>,
+    dpop: Arc<dyn AuthorizationServerDpop>,
 
     /// The authorization server's issuer identifier, when known.
     ///
@@ -115,7 +115,7 @@ impl RefreshGrant {
     /// # Errors
     ///
     /// Returns an error unless the configured `DPoP` is
-    /// [`SessionKeyedDPoP`](crate::core::dpop::SessionKeyedDPoP).
+    /// [`SessionKeyedDpop`](crate::core::dpop::SessionKeyedDpop).
     pub fn with_session_dpop_key(
         &self,
         key: impl AsymmetricJwsSignerSelector + 'static,
@@ -169,7 +169,7 @@ impl OAuth2ExchangeGrant for RefreshGrant {
         &self.effective_token_endpoint
     }
 
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn AuthorizationServerDpop {
         self.dpop.as_ref()
     }
 
@@ -323,7 +323,7 @@ mod session_keyed_dpop_tests {
     use serde_json::json;
 
     use crate::{
-        core::{client_auth::NoAuth, dpop::SessionKeyedDPoP, secrets::SecretString},
+        core::{client_auth::NoAuth, dpop::SessionKeyedDpop, secrets::SecretString},
         grant::{
             core::OAuth2ExchangeGrant,
             refresh::{RefreshGrant, RefreshGrantParameters},
@@ -348,7 +348,7 @@ mod session_keyed_dpop_tests {
             .client_id("client")
             .http_client(http_client())
             .client_auth(NoAuth)
-            .dpop(SessionKeyedDPoP::new())
+            .dpop(SessionKeyedDpop::new())
             .build();
 
         let mock = MOCK_SERVER
@@ -383,11 +383,11 @@ mod session_keyed_dpop_tests {
 
         mock.assert();
         let response = response.unwrap();
-        assert!(matches!(response.access_token(), AccessToken::DPoP(_)));
+        assert!(matches!(response.access_token(), AccessToken::Dpop(_)));
     }
 
     /// Binding a per-session key onto a grant that is not session-keyed (here
-    /// the default `NoDPoP`) fails at binding time, before any request.
+    /// the default `NoDpop`) fails at binding time, before any request.
     #[tokio::test]
     async fn session_key_without_session_keyed_dpop_is_rejected() {
         let grant = RefreshGrant::builder()
@@ -399,7 +399,7 @@ mod session_keyed_dpop_tests {
 
         let _err = grant
             .with_session_dpop_key(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
-            .expect_err("binding a session key onto a NoDPoP grant must error");
+            .expect_err("binding a session key onto a NoDpop grant must error");
     }
 }
 
@@ -411,7 +411,7 @@ impl<S: refresh_grant_builder::State> RefreshGrantBuilder<S> {
     ///
     /// Call this before `client_id`, `client_auth`, or `dpop`. These setters
     /// are unavailable afterward, even when the configuration uses
-    /// [`NoDPoP`].
+    /// [`NoDpop`].
     pub fn client(
         self,
         client: &crate::grant::ClientConfiguration,

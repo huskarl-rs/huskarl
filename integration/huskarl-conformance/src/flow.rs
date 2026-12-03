@@ -8,7 +8,7 @@ use huskarl::{
     core::{
         AuthorizationDetail,
         client_auth::ClientAuthentication,
-        dpop::AuthorizationServerDPoP,
+        dpop::AuthorizationServerDpop,
         http::{HttpClient, Idempotency},
         server_metadata::AuthorizationServerMetadata,
     },
@@ -117,7 +117,7 @@ impl FlowContext {
     /// Fetch discovery afresh while the module is active, then drive authorization.
     pub async fn authorize<
         Auth: ClientAuthentication + 'static,
-        D: AuthorizationServerDPoP + 'static,
+        D: AuthorizationServerDpop + 'static,
         J: Jar + 'static,
     >(
         &self,
@@ -135,7 +135,7 @@ impl FlowContext {
     /// Discover and build once so repeated flows share the grant's JWKS cache.
     pub async fn prepare_authorization<
         Auth: ClientAuthentication + 'static,
-        D: AuthorizationServerDPoP + 'static,
+        D: AuthorizationServerDpop + 'static,
         J: Jar + 'static,
     >(
         &self,
@@ -152,7 +152,7 @@ impl FlowContext {
     /// Build using the discovery document already used for dynamic registration.
     pub async fn prepare_authorization_from_metadata<
         Auth: ClientAuthentication + 'static,
-        D: AuthorizationServerDPoP + 'static,
+        D: AuthorizationServerDpop + 'static,
         J: Jar + 'static,
     >(
         &self,

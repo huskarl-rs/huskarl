@@ -15,7 +15,7 @@ use crate::{
     core::{
         EndpointUrl, Error, RetryAdvice,
         client_auth::AuthenticationContext,
-        dpop::AuthorizationServerDPoP,
+        dpop::AuthorizationServerDpop,
         jwt::validator::{JwtValidator, ValidatedJwt},
         platform::SystemTime,
         secrets::SecretString,

@@ -4,11 +4,11 @@ use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use futures_util::FutureExt as _;
 use http::{HeaderMap, Request, StatusCode};
+use huskarl_core::dpop::DpopProofValidator;
 use huskarl_crypto_native::{
     NativeVerifierPlatform,
     asymmetric::signer::{GenerateAlgorithm, PrivateKey},
 };
-use huskarl_resource_server::validator::dpop_proof::DPoPProofValidator;
 use rstest::rstest;
 
 use super::*;
@@ -21,7 +21,7 @@ use crate::{
             },
             verifier::JwsVerifierPlatform as _,
         },
-        dpop::DPoP,
+        dpop::Dpop,
         http::{HttpResponse, Idempotency},
         jwt::Jwt,
         platform::MaybeSendBoxFuture,
@@ -158,7 +158,7 @@ async fn device_binding_survives_polling_and_refresh(
         .client_auth(auth)
         .http_client(http.clone())
         .timer(time.clone())
-        .dpop(DPoP::builder().signer(signer.clone()).build())
+        .dpop(Dpop::builder().signer(signer.clone()).build())
         .token_endpoint("https://as.example/token".parse().unwrap())
         .device_authorization_endpoint("https://as.example/device".parse().unwrap())
         .build();
@@ -239,7 +239,7 @@ async fn device_binding_survives_polling_and_refresh(
         form.get("dpop_jkt").map(String::as_str),
         bound_key.then_some(original_jkt.as_str())
     );
-    let proof_validator = DPoPProofValidator::builder()
+    let proof_validator = DpopProofValidator::builder()
         .jws_verifier_platform(Arc::new(NativeVerifierPlatform))
         .build();
     let mut seen_jti = std::collections::HashSet::new();
@@ -261,12 +261,12 @@ async fn device_binding_survives_polling_and_refresh(
             assert!(claims.get("c_s256").is_none());
         }
         assert_eq!(
-            proof.thumbprint.as_deref(),
-            Some(if index == 0 {
+            proof.thumbprint,
+            if index == 0 {
                 original_jkt.as_str()
             } else {
                 expected_jkt.as_str()
-            })
+            }
         );
         assert!(seen_jti.insert(proof.jti.unwrap()));
         if index >= 2 {
@@ -302,7 +302,7 @@ async fn ordinary_device_request_omits_binding(#[case] dpop: bool, #[case] scope
         .build();
     if dpop {
         grant.dpop = Arc::new(
-            DPoP::builder()
+            Dpop::builder()
                 .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
                 .build(),
         );
@@ -333,7 +333,7 @@ async fn bound_device_poll_requires_original_key_before_http() {
         .client_auth(NoAuth)
         .http_client(http.clone())
         .dpop(
-            DPoP::builder()
+            Dpop::builder()
                 .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
                 .build(),
         )
@@ -346,13 +346,13 @@ async fn bound_device_poll_requires_original_key_before_http() {
         .unwrap()
         .pending_state;
     grant.dpop = Arc::new(
-        DPoP::builder()
+        Dpop::builder()
             .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
             .build(),
     );
     let error = grant.poll(&mut pending, None).await.unwrap_err();
     assert_eq!(error.retry_advice(), RetryAdvice::No);
-    grant.dpop = Arc::new(NoDPoP);
+    grant.dpop = Arc::new(NoDpop);
     let error = grant.poll(&mut pending, None).await.unwrap_err();
     assert_eq!(error.retry_advice(), RetryAdvice::No);
     assert_eq!(http.requests.lock().unwrap().len(), 1);
