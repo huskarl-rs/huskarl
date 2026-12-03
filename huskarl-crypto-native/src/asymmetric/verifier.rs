@@ -1,5 +1,5 @@
 //! JWS verification with asymmetric public keys (ES256/384, RS/PS 256/384/512,
-//! Ed25519), backing huskarl-core's [`JwsVerifier`] trait.
+//! Ed25519, ML-DSA-44/65/87), backing huskarl-core's [`JwsVerifier`] trait.
 //!
 //! [`AsymmetricPublicKey`] is the entry type; build one with
 //! [`AsymmetricPublicKey::from_jwk`].
@@ -15,6 +15,7 @@ use huskarl_core::{
     jwk::{self, KeyOperation, KeyUse},
     platform::MaybeSendBoxFuture,
 };
+use ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams};
 use rsa::{BoxedUint, signature::Verifier};
 use snafu::{IntoError as _, ResultExt as _, Snafu};
 use strum::VariantNames as _;
@@ -70,6 +71,17 @@ pub(crate) enum VerifierKeyError {
         /// The underlying error.
         source: ed25519_dalek::SignatureError,
     },
+    /// An ML-DSA public key did not have the expected FIPS 204 byte length.
+    #[snafu(display("{alg} public key must be {expected} bytes, got {len}"))]
+    #[classify(no)]
+    MlDsaWrongLength {
+        /// The ML-DSA algorithm name.
+        alg: &'static str,
+        /// The expected byte length for this parameter set.
+        expected: usize,
+        /// The length actually presented.
+        len: usize,
+    },
     /// No verifier supports this key type and algorithm pairing.
     #[snafu(display("unsupported verification key: {key_type}, alg {alg}"))]
     #[classify(no)]
@@ -120,11 +132,26 @@ enum Key {
         allowed_algorithm: Option<RsaAlgorithm>,
     },
     Ed25519(ed25519_dalek::VerifyingKey),
+    MlDsa44(ml_dsa::VerifyingKey<MlDsa44>),
+    MlDsa65(ml_dsa::VerifyingKey<MlDsa65>),
+    MlDsa87(ml_dsa::VerifyingKey<MlDsa87>),
 }
 
 /// All supported signature algorithms.
 pub(crate) const SUPPORTED_SIGNATURE_ALGORITHMS: &[&str] = &[
-    "ES256", "ES384", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "Ed25519", "EdDSA",
+    "ES256",
+    "ES384",
+    "RS256",
+    "RS384",
+    "RS512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "Ed25519",
+    "EdDSA",
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
 ];
 
 impl Key {
@@ -190,9 +217,45 @@ impl Key {
                     .map(Self::Ed25519)
                     .context(InvalidEd25519PublicKeySnafu)
             }
+            jwk::PublicKey::Akp(ref akp) => match akp.alg.as_str() {
+                "ML-DSA-44" => {
+                    ml_dsa_verifying_key::<MlDsa44>(&akp.r#pub, "ML-DSA-44").map(Self::MlDsa44)
+                }
+                "ML-DSA-65" => {
+                    ml_dsa_verifying_key::<MlDsa65>(&akp.r#pub, "ML-DSA-65").map(Self::MlDsa65)
+                }
+                "ML-DSA-87" => {
+                    ml_dsa_verifying_key::<MlDsa87>(&akp.r#pub, "ML-DSA-87").map(Self::MlDsa87)
+                }
+                _ => Err(unsupported_key(&jwk_key, alg)),
+            },
             key => Err(unsupported_key(&key, alg)),
         }
     }
+}
+
+fn ml_dsa_verifying_key<P: MlDsaParams>(
+    bytes: &[u8],
+    alg: &'static str,
+) -> Result<ml_dsa::VerifyingKey<P>, VerifierKeyError> {
+    let encoded = ml_dsa::EncodedVerifyingKey::<P>::try_from(bytes).map_err(|_| {
+        VerifierKeyError::MlDsaWrongLength {
+            alg,
+            expected: std::mem::size_of::<ml_dsa::EncodedVerifyingKey<P>>(),
+            len: bytes.len(),
+        }
+    })?;
+    Ok(ml_dsa::VerifyingKey::<P>::decode(&encoded))
+}
+
+fn ml_dsa_decode_signature<P: MlDsaParams>(
+    signature: &[u8],
+    alg: &str,
+) -> Result<ml_dsa::Signature<P>, VerifyError> {
+    ml_dsa::Signature::<P>::try_from(signature)
+        .inspect_err(|_| crate::diagnostics::failure("malformed_signature"))
+        .context(MalformedSignatureSnafu { alg })
+        .map_err(Into::into)
 }
 
 /// Context line for a key whose `kty`/`crv`/`alg` combination has no
@@ -218,7 +281,7 @@ struct AsymmetricPublicKeyInner {
 }
 
 /// An asymmetric public key for JWS verification (ES256/384, RS/PS 256/384/512,
-/// Ed25519), implementing [`JwsVerifier`].
+/// Ed25519, ML-DSA-44/65/87), implementing [`JwsVerifier`].
 ///
 /// Build one with [`from_jwk`](Self::from_jwk); cheap to clone (`Arc`-backed).
 #[derive(Debug, Clone)]
@@ -311,6 +374,9 @@ impl JwsVerifier for AsymmetricPublicKey {
                 ..
             } => key_match.strength_for(RsaAlgorithm::VARIANTS, kid),
             Key::Ed25519(_) => key_match.strength_for(&["Ed25519", "EdDSA"], kid),
+            Key::MlDsa44(_) => key_match.strength_for(&["ML-DSA-44"], kid),
+            Key::MlDsa65(_) => key_match.strength_for(&["ML-DSA-65"], kid),
+            Key::MlDsa87(_) => key_match.strength_for(&["ML-DSA-87"], kid),
         }
     }
 
@@ -374,6 +440,15 @@ impl JwsVerifier for AsymmetricPublicKey {
                         .inspect_err(|_| crate::diagnostics::failure("malformed_signature"))
                         .context(MalformedSignatureSnafu { alg: key_match.alg })?,
                 ),
+                Key::MlDsa44(verifying_key) => {
+                    verifying_key.verify(input, &ml_dsa_decode_signature(signature, key_match.alg)?)
+                }
+                Key::MlDsa65(verifying_key) => {
+                    verifying_key.verify(input, &ml_dsa_decode_signature(signature, key_match.alg)?)
+                }
+                Key::MlDsa87(verifying_key) => {
+                    verifying_key.verify(input, &ml_dsa_decode_signature(signature, key_match.alg)?)
+                }
             }
             .map_err(|_| {
                 crate::diagnostics::failure("signature_mismatch");
@@ -1179,7 +1254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mixed_jwks_with_akp_skips_akp_and_verifies_supported_keys() {
+    async fn mixed_jwks_with_akp_skips_unsupported_akp_and_verifies_supported_keys() {
         use huskarl_core::{
             crypto::{
                 signer::JwsSigner as _,
@@ -1190,29 +1265,34 @@ mod tests {
 
         use crate::NativeVerifierPlatform;
 
-        let akp_public = PublicJwk::builder()
+        let unsupported_akp_public = PublicJwk::builder()
             .key(
                 AkpPublicKey::builder()
-                    .alg("ML-DSA-65")
+                    .alg("SLH-DSA-SHA2-128s")
                     .r#pub([1, 2, 3, 4])
                     .build(),
             )
-            .kid("pq-1")
+            .kid("slh-1")
             .build();
 
-        // Direct import of an AKP public key fails with a clear `kty AKP` diagnostic.
-        let err = AsymmetricPublicKey::from_jwk(akp_public.clone()).unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("kty AKP"), "unexpected error: {msg}");
-        assert!(msg.contains("ML-DSA-65"), "unexpected error: {msg}");
+        // Direct import of an unsupported AKP algorithm fails with a clear `kty AKP` diagnostic.
+        let err = AsymmetricPublicKey::from_jwk(unsupported_akp_public.clone()).unwrap_err();
+        assert!(
+            matches!(
+                err.cause().downcast_ref::<super::VerifierKeyError>(),
+                Some(super::VerifierKeyError::UnsupportedKey { key_type, alg })
+                    if key_type == "kty AKP" && alg == "SLH-DSA-SHA2-128s"
+            ),
+            "unexpected error: {err:#}"
+        );
 
-        // Direct import of an AKP private key is also rejected cleanly.
-        let akp_private = AsymmetricPrivateJwk::builder()
+        // Direct import of an unsupported AKP private key is also rejected cleanly.
+        let unsupported_akp_private = AsymmetricPrivateJwk::builder()
             .key(
                 AkpKey::builder()
                     .public(
                         AkpPublicKey::builder()
-                            .alg("ML-DSA-65")
+                            .alg("SLH-DSA-SHA2-128s")
                             .r#pub([1, 2, 3, 4])
                             .build(),
                     )
@@ -1221,36 +1301,182 @@ mod tests {
                     .private_key()
                     .unwrap(),
             )
-            .kid("pq-1")
+            .kid("slh-1")
             .build();
-        assert!(PrivateKey::from_jwk(akp_private).is_err());
+        assert!(PrivateKey::from_jwk(unsupported_akp_private).is_err());
 
         // In a mixed JWKS (parsed from wire JSON like a real IdP response),
-        // the AKP entry survives into `PublicJwks` and is silently skipped by
-        // `MultiKeyVerifier::from_jwks`, while the EC key remains usable.
+        // unsupported AKP entries are silently skipped by `MultiKeyVerifier::from_jwks`,
+        // while both supported ML-DSA and classical EC keys remain usable.
         let ec_key = PrivateKey::generate(GenerateAlgorithm::Es256, Some("ec-1".into())).unwrap();
+        let ml_dsa_key =
+            PrivateKey::generate(GenerateAlgorithm::MlDsa65, Some("pq-1".into())).unwrap();
         let ec_pub_json = serde_json::to_string(&ec_key.as_private_jwk().public_jwk()).unwrap();
-        let akp_pub_json = serde_json::to_string(&akp_public).unwrap();
-        let jwks_json = format!(r#"{{"keys":[{akp_pub_json},{ec_pub_json}]}}"#);
+        let ml_dsa_pub_json =
+            serde_json::to_string(&ml_dsa_key.as_private_jwk().public_jwk()).unwrap();
+        let unsupported_json = serde_json::to_string(&unsupported_akp_public).unwrap();
+        let jwks_json =
+            format!(r#"{{"keys":[{unsupported_json},{ml_dsa_pub_json},{ec_pub_json}]}}"#);
 
         let jwks: Jwks = serde_json::from_str(&jwks_json).unwrap();
-        assert_eq!(jwks.keys.len(), 2);
+        assert_eq!(jwks.keys.len(), 3);
         let public_jwks: PublicJwks = jwks.into();
-        assert_eq!(public_jwks.keys.len(), 2);
+        assert_eq!(public_jwks.keys.len(), 3);
 
         let verifier = MultiKeyVerifier::from_jwks(&public_jwks, &NativeVerifierPlatform)
             .await
             .unwrap();
 
-        let signer = ec_key.select_asymmetric_signer().await;
-        let signature = signer.sign(b"hello").await.unwrap();
+        let ec_sig = ec_key
+            .select_asymmetric_signer()
+            .await
+            .sign(b"hello")
+            .await
+            .unwrap();
         verifier
             .verify(
                 b"hello",
-                &signature,
+                &ec_sig,
                 &KeyMatch::builder().alg("ES256").kid("ec-1").build(),
             )
             .await
             .unwrap();
+
+        let pq_sig = ml_dsa_key
+            .select_asymmetric_signer()
+            .await
+            .sign(b"hello")
+            .await
+            .unwrap();
+        verifier
+            .verify(
+                b"hello",
+                &pq_sig,
+                &KeyMatch::builder().alg("ML-DSA-65").kid("pq-1").build(),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn roundtrip_jwk_and_jwt_ml_dsa_all_parameter_sets() {
+        use huskarl_core::{
+            crypto::verifier::{JwsVerifier as _, KeyMatch, VerifyError},
+            jwk::{self, AkpPublicKey, Jwk, PublicJwk},
+        };
+
+        for (gen_alg, expected_alg, expected_pub_len, expected_sig_len) in [
+            (GenerateAlgorithm::MlDsa44, "ML-DSA-44", 1312, 2420),
+            (GenerateAlgorithm::MlDsa65, "ML-DSA-65", 1952, 3309),
+            (GenerateAlgorithm::MlDsa87, "ML-DSA-87", 2592, 4627),
+        ] {
+            let generated = PrivateKey::generate(gen_alg, Some("pq-key".into())).unwrap();
+
+            // Roundtrip private key through wire JWK JSON (verifying 32-byte seed-only `priv`).
+            let wire_jwk: Jwk = generated.as_private_jwk().into();
+            let json = serde_json::to_string(&wire_jwk).unwrap();
+            let reparsed: Jwk = serde_json::from_str(&json).unwrap();
+            let jwk::Key::Akp(akp) = reparsed.key() else {
+                panic!("expected AKP key for {expected_alg}");
+            };
+            assert_eq!(akp.public.alg, expected_alg);
+            assert_eq!(akp.public.r#pub.len(), expected_pub_len);
+            assert_eq!(akp.r#priv.as_ref().map(Vec::len), Some(32));
+
+            let private_jwk: jwk::AsymmetricPrivateJwk =
+                reparsed.private_jwk().unwrap().try_into().unwrap();
+            let imported = PrivateKey::from_jwk(private_jwk).unwrap();
+
+            let signer = imported.select_asymmetric_signer().await;
+            assert_eq!(signer.jws_algorithm().as_ref(), expected_alg);
+            assert_eq!(signer.key_id().as_deref(), Some("pq-key"));
+
+            // Hedged (randomized) signing matches FIPS 204's recommended default:
+            // two signatures over the same message differ, and both verify.
+            let sig1 = signer.sign(b"post-quantum message").await.unwrap();
+            let sig2 = signer.sign(b"post-quantum message").await.unwrap();
+            assert_eq!(sig1.len(), expected_sig_len);
+            assert_eq!(sig2.len(), expected_sig_len);
+            assert_ne!(sig1, sig2);
+
+            // End-to-end JWT signing and validation.
+            let token = Jwt::builder()
+                .claims(serde_json::json!({"role": "admin"}))
+                .build()
+                .to_jws_compact(&signer)
+                .await
+                .unwrap();
+
+            let public_jwk = signer.public_key_jwk().into_owned();
+            let verifier = AsymmetricPublicKey::from_jwk(public_jwk).unwrap();
+            let validator = JwtValidator::builder().verifier(verifier.clone()).build();
+            let validated = validator
+                .validate::<serde_json::Value>(token.expose_secret())
+                .await
+                .unwrap();
+            assert_eq!(validated.claims["role"], "admin");
+
+            let key_match = KeyMatch::builder().alg(expected_alg).kid("pq-key").build();
+            verifier
+                .verify(b"post-quantum message", &sig1, &key_match)
+                .await
+                .unwrap();
+            verifier
+                .verify(b"post-quantum message", &sig2, &key_match)
+                .await
+                .unwrap();
+
+            // Wrong message -> SignatureMismatch.
+            assert!(matches!(
+                verifier
+                    .verify(b"different message", &sig1, &key_match)
+                    .await,
+                Err(VerifyError::SignatureMismatch)
+            ));
+
+            // Truncated signature -> MalformedSignature.
+            assert!(matches!(
+                verifier
+                    .verify(b"post-quantum message", &sig1[..sig1.len() - 1], &key_match)
+                    .await,
+                Err(VerifyError::MalformedSignature { .. })
+            ));
+
+            // Wrong algorithm -> NoMatchingKey.
+            let wrong_alg = if expected_alg == "ML-DSA-65" {
+                "ML-DSA-44"
+            } else {
+                "ML-DSA-65"
+            };
+            assert!(matches!(
+                verifier
+                    .verify(
+                        b"post-quantum message",
+                        &sig1,
+                        &KeyMatch::builder().alg(wrong_alg).kid("pq-key").build(),
+                    )
+                    .await,
+                Err(VerifyError::NoMatchingKey)
+            ));
+
+            // Wrong public key length is rejected at import.
+            let bad_pub = PublicJwk::builder()
+                .key(
+                    AkpPublicKey::builder()
+                        .alg(expected_alg)
+                        .r#pub([0u8; 16])
+                        .build(),
+                )
+                .build();
+            let err = AsymmetricPublicKey::from_jwk(bad_pub).unwrap_err();
+            assert!(
+                matches!(
+                    err.cause().downcast_ref::<super::VerifierKeyError>(),
+                    Some(super::VerifierKeyError::MlDsaWrongLength { alg, expected, len })
+                        if *alg == expected_alg && *expected == expected_pub_len && *len == 16
+                ),
+                "unexpected error: {err:#}"
+            );
+        }
     }
 }

@@ -6,11 +6,30 @@ use crate::{
     platform::MaybeSendBoxFuture,
 };
 
-/// The registered JWS `alg` identifiers (RFC 7518 §3.1, plus `EdDSA` from
-/// RFC 8037, its `Ed25519`/`Ed448` variants, and `ES256K` from RFC 8812).
+/// The registered JWS `alg` identifiers (RFC 7518 §3.1, `EdDSA` from RFC 8037
+/// and its `Ed25519` and `Ed448` variants, `ES256K` from RFC 8812, and
+/// `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` from RFC 9964).
 const KNOWN_JWS_ALGORITHMS: &[&str] = &[
-    "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "ES256K",
-    "PS256", "PS384", "PS512", "EdDSA", "Ed25519", "Ed448", "none",
+    "HS256",
+    "HS384",
+    "HS512",
+    "RS256",
+    "RS384",
+    "RS512",
+    "ES256",
+    "ES384",
+    "ES512",
+    "ES256K",
+    "PS256",
+    "PS384",
+    "PS512",
+    "EdDSA",
+    "Ed25519",
+    "Ed448",
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
+    "none",
 ];
 
 /// Maps a JWS header `alg` to a bounded metrics label: a recognised algorithm
@@ -189,7 +208,18 @@ mod tests {
     #[test]
     fn known_algorithms_pass_through() {
         for alg in [
-            "HS256", "RS256", "ES256", "ES256K", "PS512", "EdDSA", "Ed25519", "Ed448", "none",
+            "HS256",
+            "RS256",
+            "ES256",
+            "ES256K",
+            "PS512",
+            "EdDSA",
+            "Ed25519",
+            "Ed448",
+            "ML-DSA-44",
+            "ML-DSA-65",
+            "ML-DSA-87",
+            "none",
         ] {
             assert_eq!(alg_label(alg), alg);
         }

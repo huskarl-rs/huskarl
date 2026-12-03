@@ -16,6 +16,10 @@
 //!
 //! - Asymmetric (Edwards-curve)
 //!   - `Ed25519` (aka `EdDSA`)
+//! - Asymmetric (post-quantum, RFC 9964)
+//!   - `ML-DSA-44`
+//!   - `ML-DSA-65`
+//!   - `ML-DSA-87`
 //! - Asymmetric (NIST elliptic curves)
 //!   - ES256
 //!   - ES384
