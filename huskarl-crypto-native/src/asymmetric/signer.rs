@@ -223,7 +223,7 @@ impl Key {
 
         match self {
             Key::Es256(signing_key) => {
-                let jwk::PublicKey::Ec(public) = self.as_public_jwk(kid).key else {
+                let jwk::PublicKey::Ec(public) = self.as_public_jwk(kid).into_key() else {
                     unreachable!("as_public_jwk builds an Ec key for this arm")
                 };
                 let d = signing_key
@@ -243,7 +243,7 @@ impl Key {
                 )
             }
             Key::Es384(signing_key) => {
-                let jwk::PublicKey::Ec(public) = self.as_public_jwk(kid).key else {
+                let jwk::PublicKey::Ec(public) = self.as_public_jwk(kid).into_key() else {
                     unreachable!("as_public_jwk builds an Ec key for this arm")
                 };
                 let d = signing_key
@@ -264,7 +264,7 @@ impl Key {
             }
             Key::Rsa { key, .. } => convert_rsa_to_private_jwk(key, kid, self.jws_algorithm()),
             Key::Ed25519 { key, .. } => {
-                let jwk::PublicKey::Okp(public) = self.as_public_jwk(kid).key else {
+                let jwk::PublicKey::Okp(public) = self.as_public_jwk(kid).into_key() else {
                     unreachable!("as_public_jwk builds an Okp key for this arm")
                 };
                 let d = key.as_bytes().to_vec();
@@ -676,13 +676,13 @@ impl PrivateKey {
         feature = "tracing",
         tracing::instrument(name = "huskarl.native.key.import", level = "trace", skip_all)
     )]
-    pub fn from_jwk(private_jwk: jwk::AsymmetricPrivateJwk) -> Result<Self, Error> {
-        let alg = private_jwk.algorithm.as_deref().ok_or_else(|| {
+    pub fn from_jwk(mut private_jwk: jwk::AsymmetricPrivateJwk) -> Result<Self, Error> {
+        let alg = private_jwk.algorithm().map(str::to_owned).ok_or_else(|| {
             crate::diagnostics::failure("missing_algorithm");
             Error::from(SignerError::MissingJwkAlgorithm)
         })?;
-        let kid = private_jwk.kid;
-        let signing_key = Key::from_jwk(private_jwk.key, alg)
+        let kid = private_jwk.kid.take();
+        let signing_key = Key::from_jwk(private_jwk.into_key(), &alg)
             .inspect_err(|_| crate::diagnostics::failure("invalid_signing_key"))?;
         let jwk = signing_key.as_public_jwk(kid.as_deref());
         #[cfg(feature = "tracing")]
@@ -994,14 +994,14 @@ mod tests {
             (AsymmetricAlgorithm::Ps512, "PS512"),
         ] {
             let jwk = pkcs8_der(der.as_bytes(), algorithm, Some("rsa-key")).unwrap();
-            assert_eq!(jwk.algorithm.as_deref(), Some(expected));
+            assert_eq!(jwk.algorithm(), Some(expected));
             assert_eq!(jwk.kid.as_deref(), Some("rsa-key"));
             let key = PrivateKey::from_jwk(jwk).unwrap();
-            assert_eq!(key.as_private_jwk().algorithm.as_deref(), Some(expected));
+            assert_eq!(key.as_private_jwk().algorithm(), Some(expected));
             let signer = key.select_asymmetric_signer().await;
             assert_eq!(signer.jws_algorithm().as_ref(), expected);
             let public = signer.public_key_jwk().into_owned();
-            assert_eq!(public.algorithm.as_deref(), Some(expected));
+            assert_eq!(public.algorithm(), Some(expected));
             let verifier = AsymmetricPublicKey::from_jwk(public).unwrap();
             let signature = signer.sign(b"message").await.unwrap();
             verifier
@@ -1028,7 +1028,7 @@ mod tests {
         let private_jwk =
             pkcs8_der(der.as_bytes(), AsymmetricAlgorithm::Es256, Some("key-1")).unwrap();
         assert_eq!(private_jwk.kid.as_deref(), Some("key-1"));
-        assert_eq!(private_jwk.algorithm.as_deref(), Some("ES256"));
+        assert_eq!(private_jwk.algorithm(), Some("ES256"));
 
         // It finalizes into a usable signer whose published kid can't diverge
         // from key_id() — single source of truth.
@@ -1060,7 +1060,7 @@ mod tests {
         // the classic `EdDSA`. That choice is not separate state — it lands in
         // the JWK's `alg` and round-trips back through the funnel.
         let jwk = pkcs8_der(der.as_bytes(), AsymmetricAlgorithm::Ed25519, Some("ed")).unwrap();
-        assert_eq!(jwk.algorithm.as_deref(), Some("Ed25519"));
+        assert_eq!(jwk.algorithm(), Some("Ed25519"));
 
         let key = PrivateKey::from_jwk(jwk).unwrap();
         assert_eq!(
@@ -1070,7 +1070,7 @@ mod tests {
 
         // And the classic spelling survives the same trip.
         let classic = pkcs8_der(der.as_bytes(), AsymmetricAlgorithm::EdDsa, None).unwrap();
-        assert_eq!(classic.algorithm.as_deref(), Some("EdDSA"));
+        assert_eq!(classic.algorithm(), Some("EdDSA"));
     }
 
     #[tokio::test]
@@ -1141,7 +1141,7 @@ mod tests {
             pkcs8_der(der.as_bytes(), AsymmetricAlgorithm::Es256, Some("pem-key")).unwrap();
 
         assert_eq!(via_pem.kid.as_deref(), Some("pem-key"));
-        assert_eq!(via_pem.algorithm.as_deref(), Some("ES256"));
+        assert_eq!(via_pem.algorithm(), Some("ES256"));
         // PEM is just armored DER — both paths produce the identical JWK.
         assert_eq!(via_pem, via_der);
     }
@@ -1188,8 +1188,9 @@ mod tests {
     #[test]
     fn from_jwk_missing_algorithm() {
         let key = PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap();
-        let mut private_jwk = key.as_private_jwk();
-        private_jwk.algorithm = None;
+        let private_jwk = jwk::AsymmetricPrivateJwk::builder()
+            .key(key.as_private_jwk().into_key())
+            .build();
 
         let _err = PrivateKey::from_jwk(private_jwk).unwrap_err();
     }
@@ -1197,8 +1198,10 @@ mod tests {
     #[test]
     fn from_jwk_key_type_mismatch() {
         let key = PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap();
-        let mut private_jwk = key.as_private_jwk();
-        private_jwk.algorithm = Some("RS256".to_string());
+        let private_jwk = jwk::AsymmetricPrivateJwk::builder()
+            .key(key.as_private_jwk().into_key())
+            .algorithm("RS256")
+            .build();
 
         let _err = PrivateKey::from_jwk(private_jwk).unwrap_err();
     }

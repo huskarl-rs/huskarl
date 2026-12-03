@@ -49,19 +49,19 @@ fn test_unknown_curve_parses() {
     let _: PublicJwk = serde_json::from_str(unknown_curve).unwrap();
 }
 
-// One unrecognized key in an IdP's JWKS (e.g. a future post-quantum kty) must
+// One unrecognized key in an IdP's JWKS (e.g. a future kty) must
 // not fail the whole fetch — the recognized keys must remain usable.
 #[test]
 fn test_jwks_with_unknown_kty_parses() {
     let jwks_json = r#"{"keys":[
-            {"kty":"AKP","alg":"ML-DSA-44","pub":"dGVzdA","kid":"pqc-1"},
+            {"kty":"FUTURE","alg":"FUTURE-1","pub":"dGVzdA","kid":"future-1"},
             {"kty":"EC","crv":"P-256","x":"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4","y":"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM","use":"sig","kid":"1"}
         ]}"#;
 
     let jwks: Jwks = serde_json::from_str(jwks_json).unwrap();
     assert_eq!(jwks.keys.len(), 2);
     assert_eq!(jwks.keys[0].key, Key::Unknown);
-    assert_eq!(jwks.keys[0].kid.as_deref(), Some("pqc-1"));
+    assert_eq!(jwks.keys[0].kid.as_deref(), Some("future-1"));
     assert!(matches!(&jwks.keys[1].key, Key::Ec(_)));
 
     // The unknown key is dropped on conversion; the usable key survives.
@@ -260,6 +260,17 @@ fn test_public_jwk_records_private_parameter_presence() {
     // into serialized or Debug output.
     assert!(!serde_json::to_string(&jwk).unwrap().contains("870MB6"));
     assert!(!format!("{jwk:?}").contains("870MB6"));
+
+    // AKP keys carry their private material in `priv` (RFC 9964).
+    let akp_public = r#"{"kty":"AKP","alg":"ML-DSA-65","pub":"AQIDBA"}"#;
+    let jwk: PublicJwk = serde_json::from_str(akp_public).unwrap();
+    assert!(!jwk.has_private_parameters);
+
+    let akp_private = r#"{"kty":"AKP","alg":"ML-DSA-65","pub":"AQIDBA","priv":"c2VjcmV0LXNlZWQ"}"#;
+    let jwk: PublicJwk = serde_json::from_str(akp_private).unwrap();
+    assert!(jwk.has_private_parameters);
+    assert!(!serde_json::to_string(&jwk).unwrap().contains("c2VjcmV0"));
+    assert!(!format!("{jwk:?}").contains("c2VjcmV0"));
 }
 
 #[test]
@@ -713,4 +724,126 @@ fn test_oct_key_eq_is_still_equality() {
     assert_ne!(oct(vec![7u8; 32]), oct(tail));
     // Unequal lengths.
     assert_ne!(oct(vec![7u8; 32]), oct(vec![7u8; 16]));
+}
+
+#[test]
+fn test_akp_jwk_roundtrip_and_single_alg_on_wire() {
+    let json = r#"{"kty":"AKP","alg":"ML-DSA-65","pub":"AQIDBA","priv":"BQYHCA","use":"sig","kid":"pq-1"}"#;
+    let jwk: Jwk = serde_json::from_str(json).unwrap();
+    assert_eq!(jwk.algorithm(), Some("ML-DSA-65"));
+    assert_eq!(jwk.kid.as_deref(), Some("pq-1"));
+    assert_eq!(jwk.key_use, Some(KeyUse::Sign));
+
+    let Key::Akp(akp) = &jwk.key else {
+        panic!("expected Key::Akp");
+    };
+    assert_eq!(akp.public.alg, "ML-DSA-65");
+    assert_eq!(akp.public.r#pub, vec![1, 2, 3, 4]);
+    assert_eq!(akp.r#priv.as_deref(), Some([5, 6, 7, 8].as_slice()));
+
+    // Serializing must emit `alg` exactly once.
+    let serialized = serde_json::to_string(&jwk).unwrap();
+    assert_eq!(serialized.matches("\"alg\"").count(), 1);
+    let reparsed: Jwk = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(jwk, reparsed);
+
+    // Stripping private material preserves `alg` and drops `priv`.
+    let public_jwk = jwk.public_jwk().unwrap();
+    assert_eq!(public_jwk.algorithm(), Some("ML-DSA-65"));
+    let public_serialized = serde_json::to_string(&public_jwk).unwrap();
+    assert_eq!(public_serialized.matches("\"alg\"").count(), 1);
+    assert!(!public_serialized.contains("\"priv\""));
+    let public_reparsed: PublicJwk = serde_json::from_str(&public_serialized).unwrap();
+    assert_eq!(public_jwk, public_reparsed);
+}
+
+#[test]
+fn test_akp_missing_alg_is_rejected() {
+    let missing_alg = r#"{"kty":"AKP","pub":"AQIDBA"}"#;
+    assert!(serde_json::from_str::<PublicJwk>(missing_alg).is_err());
+    assert!(serde_json::from_str::<Jwk>(missing_alg).is_err());
+
+    // Inside a JWKS, a malformed AKP entry (missing `alg`) is skipped leniently.
+    let jwks_json = r#"{"keys":[
+        {"kty":"AKP","pub":"AQIDBA","kid":"bad-akp"},
+        {"kty":"AKP","alg":"ML-DSA-44","pub":"AQIDBA","kid":"good-akp"}
+    ]}"#;
+    let jwks: Jwks = serde_json::from_str(jwks_json).unwrap();
+    assert_eq!(jwks.keys.len(), 1);
+    assert_eq!(jwks.keys[0].kid.as_deref(), Some("good-akp"));
+    assert_eq!(jwks.keys[0].algorithm(), Some("ML-DSA-44"));
+}
+
+#[test]
+fn test_akp_private_jwk_and_debug_redaction() {
+    let json =
+        r#"{"kty":"AKP","alg":"ML-DSA-87","pub":"AQIDBA","priv":"c2VjcmV0LWtleQ","kid":"pq-2"}"#;
+    let jwk: Jwk = serde_json::from_str(json).unwrap();
+    let private_jwk = expect_asymmetric(jwk.private_jwk().unwrap());
+
+    assert_eq!(private_jwk.algorithm(), Some("ML-DSA-87"));
+    assert_eq!(private_jwk.kid.as_deref(), Some("pq-2"));
+    assert!(matches!(&private_jwk.key, PrivateKey::Akp(_)));
+
+    // Debug output on both `AkpKey` and `AkpPrivateKey` must not leak `priv` bytes.
+    let key_debug = format!("{:?}", jwk.key);
+    let priv_debug = format!("{:?}", private_jwk.key);
+    assert!(!key_debug.contains("secret-key"));
+    assert!(!key_debug.contains("115, 101, 99"));
+    assert!(!priv_debug.contains("secret-key"));
+    assert!(!priv_debug.contains("115, 101, 99"));
+
+    // Roundtrip `AsymmetricPrivateJwk` -> `Jwk` preserves everything.
+    let jwk_back: Jwk = private_jwk.clone().into();
+    assert_eq!(jwk, jwk_back);
+
+    // Public-only AKP yields `None` for `private_jwk()`.
+    let public_only: Jwk =
+        serde_json::from_str(r#"{"kty":"AKP","alg":"ML-DSA-87","pub":"AQIDBA"}"#).unwrap();
+    assert!(public_only.private_jwk().is_none());
+    assert!(public_only.private_key().is_none());
+}
+
+#[test]
+fn test_akp_thumbprint_rfc9964() {
+    let json = r#"{"kty":"AKP","alg":"ML-DSA-65","pub":"AQIDBA","priv":"BQYHCA","kid":"pq-3"}"#;
+    let jwk: Jwk = serde_json::from_str(json).unwrap();
+    let private_jwk = expect_asymmetric(jwk.private_jwk().unwrap());
+    let public_jwk = jwk.public_jwk().unwrap();
+
+    // RFC 9964 / RFC 7638 canonical JSON: {"alg":"ML-DSA-65","kty":"AKP","pub":"AQIDBA"}
+    let canonical = r#"{"alg":"ML-DSA-65","kty":"AKP","pub":"AQIDBA"}"#;
+    let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()));
+
+    assert_eq!(public_jwk.thumbprint(), expected);
+    assert_eq!(private_jwk.thumbprint(), expected);
+
+    // Different `alg` with the same `pub` bytes must produce a different thumbprint.
+    let other_alg = PublicJwk::builder()
+        .key(
+            AkpPublicKey::builder()
+                .alg("ML-DSA-87")
+                .r#pub([1, 2, 3, 4])
+                .build(),
+        )
+        .build();
+    assert_ne!(public_jwk.thumbprint(), other_alg.thumbprint());
+}
+
+#[test]
+fn test_akp_builder_ignores_outer_algorithm_for_eq_and_serde() {
+    let akp = AkpPublicKey::builder()
+        .alg("ML-DSA-44")
+        .r#pub([1, 2, 3, 4])
+        .build();
+    let plain = PublicJwk::builder().key(akp.clone()).build();
+    let with_outer = PublicJwk::builder().key(akp).algorithm("ignored").build();
+
+    assert_eq!(plain.algorithm(), Some("ML-DSA-44"));
+    assert_eq!(with_outer.algorithm(), Some("ML-DSA-44"));
+    assert_eq!(plain, with_outer);
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        serde_json::to_string(&with_outer).unwrap()
+    );
 }

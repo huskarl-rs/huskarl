@@ -202,6 +202,7 @@ fn unsupported_key(key: &jwk::PublicKey, alg: Option<&str>) -> VerifierKeyError 
         jwk::PublicKey::Rsa(_) => "kty RSA".to_string(),
         jwk::PublicKey::Ec(ec) => format!("kty EC, crv {}", ec.crv),
         jwk::PublicKey::Okp(okp) => format!("kty OKP, crv {}", okp.crv),
+        jwk::PublicKey::Akp(_) => "kty AKP".to_string(),
         _ => "unrecognized kty".to_string(),
     };
     VerifierKeyError::UnsupportedKey {
@@ -258,8 +259,9 @@ impl AsymmetricPublicKey {
         feature = "tracing",
         tracing::instrument(name = "huskarl.native.key.import", level = "trace", skip_all)
     )]
-    pub fn from_jwk(key: jwk::PublicJwk) -> Result<Self, Error> {
-        let kid = key.kid;
+    pub fn from_jwk(mut key: jwk::PublicJwk) -> Result<Self, Error> {
+        let alg = key.algorithm().map(str::to_owned);
+        let kid = key.kid.take();
 
         if let Some(key_use) = key.key_use
             && key_use != KeyUse::Sign
@@ -276,13 +278,14 @@ impl AsymmetricPublicKey {
         }
 
         #[cfg(feature = "tracing")]
-        let key_type = match &key.key {
+        let key_type = match key.key() {
             jwk::PublicKey::Rsa(_) => "RSA",
             jwk::PublicKey::Ec(_) => "EC",
             jwk::PublicKey::Okp(_) => "OKP",
+            jwk::PublicKey::Akp(_) => "AKP",
             _ => "unknown",
         };
-        let verifying_key = Key::new(key.key, key.algorithm.as_deref())
+        let verifying_key = Key::new(key.into_key(), alg.as_deref())
             .inspect_err(|_| crate::diagnostics::failure("invalid_verification_key"))?;
 
         #[cfg(feature = "tracing")]
@@ -949,13 +952,16 @@ mod tests {
         .unwrap();
         let private_jwk = rsa.as_private_jwk();
         for alg in ["HS256", "ES256", "none", "unknown", "rs256", ""] {
-            let mut jwk = private_jwk.clone();
-            jwk.algorithm = Some(alg.into());
+            let jwk = huskarl_core::jwk::AsymmetricPrivateJwk::builder()
+                .key(private_jwk.key().clone())
+                .algorithm(alg)
+                .build();
             assert!(AsymmetricPublicKey::from_jwk(jwk.public_jwk()).is_err());
             assert!(PrivateKey::from_jwk(jwk).is_err());
         }
-        let mut unrestricted = private_jwk.clone();
-        unrestricted.algorithm = None;
+        let unrestricted = huskarl_core::jwk::AsymmetricPrivateJwk::builder()
+            .key(private_jwk.key().clone())
+            .build();
         assert!(AsymmetricPublicKey::from_jwk(unrestricted.public_jwk()).is_ok());
         assert!(PrivateKey::from_jwk(unrestricted).is_err());
 
@@ -992,21 +998,29 @@ mod tests {
         let oversized = vec![0; rsa::PublicKey::MAX_SIZE.div_ceil(8) + 1];
 
         for alg in ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"] {
-            let mut jwk = private_jwk.clone();
-            jwk.algorithm = Some(alg.into());
+            let jwk = huskarl_core::jwk::AsymmetricPrivateJwk::builder()
+                .key(private_jwk.key().clone())
+                .algorithm(alg)
+                .build();
             let signer = PrivateKey::from_jwk(jwk).unwrap();
-            assert_eq!(signer.as_private_jwk().algorithm.as_deref(), Some(alg));
+            assert_eq!(signer.as_private_jwk().algorithm(), Some(alg));
             let signer = signer.select_asymmetric_signer().await;
             assert_eq!(signer.jws_algorithm().as_ref(), alg);
-            assert_eq!(signer.public_key_jwk().algorithm.as_deref(), Some(alg));
+            assert_eq!(signer.public_key_jwk().algorithm(), Some(alg));
             let signature = signer.sign(b"message").await.unwrap();
             let public_jwk = signer.public_key_jwk().into_owned();
 
             for restricted in [true, false] {
-                let mut jwk = public_jwk.clone();
-                if !restricted {
-                    jwk.algorithm = None;
-                }
+                let jwk = if restricted {
+                    public_jwk.clone()
+                } else {
+                    huskarl_core::jwk::PublicJwk::builder()
+                        .key(public_jwk.key().clone())
+                        .maybe_key_use(public_jwk.key_use)
+                        .maybe_key_operations(public_jwk.key_operations.clone())
+                        .maybe_kid(public_jwk.kid.clone())
+                        .build()
+                };
                 let verifier = AsymmetricPublicKey::from_jwk(jwk).unwrap();
                 let key_match = KeyMatch::builder().alg(alg).build();
                 verifier
@@ -1162,5 +1176,81 @@ mod tests {
             ),
             "RS256→HS256 confusion token must be rejected at key selection, got {result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn mixed_jwks_with_akp_skips_akp_and_verifies_supported_keys() {
+        use huskarl_core::{
+            crypto::{
+                signer::JwsSigner as _,
+                verifier::{JwsVerifier as _, KeyMatch, MultiKeyVerifier},
+            },
+            jwk::{AkpKey, AkpPublicKey, AsymmetricPrivateJwk, Jwks, PublicJwk, PublicJwks},
+        };
+
+        use crate::NativeVerifierPlatform;
+
+        let akp_public = PublicJwk::builder()
+            .key(
+                AkpPublicKey::builder()
+                    .alg("ML-DSA-65")
+                    .r#pub([1, 2, 3, 4])
+                    .build(),
+            )
+            .kid("pq-1")
+            .build();
+
+        // Direct import of an AKP public key fails with a clear `kty AKP` diagnostic.
+        let err = AsymmetricPublicKey::from_jwk(akp_public.clone()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("kty AKP"), "unexpected error: {msg}");
+        assert!(msg.contains("ML-DSA-65"), "unexpected error: {msg}");
+
+        // Direct import of an AKP private key is also rejected cleanly.
+        let akp_private = AsymmetricPrivateJwk::builder()
+            .key(
+                AkpKey::builder()
+                    .public(
+                        AkpPublicKey::builder()
+                            .alg("ML-DSA-65")
+                            .r#pub([1, 2, 3, 4])
+                            .build(),
+                    )
+                    .r#priv([5, 6, 7, 8])
+                    .build()
+                    .private_key()
+                    .unwrap(),
+            )
+            .kid("pq-1")
+            .build();
+        assert!(PrivateKey::from_jwk(akp_private).is_err());
+
+        // In a mixed JWKS (parsed from wire JSON like a real IdP response),
+        // the AKP entry survives into `PublicJwks` and is silently skipped by
+        // `MultiKeyVerifier::from_jwks`, while the EC key remains usable.
+        let ec_key = PrivateKey::generate(GenerateAlgorithm::Es256, Some("ec-1".into())).unwrap();
+        let ec_pub_json = serde_json::to_string(&ec_key.as_private_jwk().public_jwk()).unwrap();
+        let akp_pub_json = serde_json::to_string(&akp_public).unwrap();
+        let jwks_json = format!(r#"{{"keys":[{akp_pub_json},{ec_pub_json}]}}"#);
+
+        let jwks: Jwks = serde_json::from_str(&jwks_json).unwrap();
+        assert_eq!(jwks.keys.len(), 2);
+        let public_jwks: PublicJwks = jwks.into();
+        assert_eq!(public_jwks.keys.len(), 2);
+
+        let verifier = MultiKeyVerifier::from_jwks(&public_jwks, &NativeVerifierPlatform)
+            .await
+            .unwrap();
+
+        let signer = ec_key.select_asymmetric_signer().await;
+        let signature = signer.sign(b"hello").await.unwrap();
+        verifier
+            .verify(
+                b"hello",
+                &signature,
+                &KeyMatch::builder().alg("ES256").kid("ec-1").build(),
+            )
+            .await
+            .unwrap();
     }
 }

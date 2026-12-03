@@ -90,6 +90,29 @@ impl From<VerifyError> for Error {
     }
 }
 
+/// Errors that could occur while trying to create a verifier.
+#[derive(Debug, Snafu)]
+pub enum CreateVerifierError {
+    /// The key is unsupported.
+    ///
+    /// [`MultiKeyVerifier::from_jwks`](super::MultiKeyVerifier::from_jwks)
+    /// silently skips keys that fail with this variant.
+    #[snafu(display("the key cannot back a verifier"))]
+    UnsupportedKey {
+        /// Why the key cannot back a verifier.
+        source: Error,
+    },
+    /// No JWKS URI was provided to the verifier factory.
+    #[snafu(display("a JWKS URI is required to build a JWS verifier"))]
+    MissingJwksUri,
+    /// Other kinds of errors that may occur while creating a verifier.
+    #[snafu(transparent)]
+    Other {
+        /// The underlying error.
+        source: Error,
+    },
+}
+
 #[cfg(test)]
 mod retryability_tests {
     use super::*;
@@ -182,27 +205,4 @@ mod retryability_tests {
 
         assert_eq!(err.classification(), expected);
     }
-}
-
-/// Errors that could occur while trying to create a verifier.
-#[derive(Debug, Snafu)]
-pub enum CreateVerifierError {
-    /// The key is unsupported.
-    ///
-    /// [`MultiKeyVerifier::from_jwks`](super::MultiKeyVerifier::from_jwks)
-    /// silently skips keys that fail with this variant.
-    #[snafu(display("the key cannot back a verifier"))]
-    UnsupportedKey {
-        /// Why the key cannot back a verifier.
-        source: Error,
-    },
-    /// No JWKS URI was provided to the verifier factory.
-    #[snafu(display("a JWKS URI is required to build a JWS verifier"))]
-    MissingJwksUri,
-    /// Other kinds of errors that may occur while creating a verifier.
-    #[snafu(transparent)]
-    Other {
-        /// The underlying error.
-        source: Error,
-    },
 }

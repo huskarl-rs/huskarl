@@ -988,7 +988,7 @@ mod tests {
         #[case] key_use: jwk::KeyUse,
     ) {
         let jwk = parse_public_key_pem(pem, algorithm, kid, key_use).unwrap();
-        assert_eq!(jwk.algorithm.as_deref(), Some(algorithm));
+        assert_eq!(jwk.algorithm(), Some(algorithm));
         assert_eq!(jwk.kid.as_deref(), kid);
         assert_eq!(jwk.key_use, Some(key_use));
     }
