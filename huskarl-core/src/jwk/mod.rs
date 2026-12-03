@@ -1,4 +1,4 @@
-//! JSON Web Key (JWK) types per RFC 7517/7518/8037.
+//! JSON Web Key (JWK) types for RFC 7517, RFC 7518, RFC 8037, and RFC 9964.
 //!
 //! This module provides wire format types for creating and parsing JWK/JWKS.
 //!
@@ -80,38 +80,174 @@ pub use public::*;
 /// Mirrors [`PublicJwk`] but holds a [`Key`] (which may contain private
 /// parameters). Use [`Jwk::public_jwk`] to strip private material.
 #[non_exhaustive]
-#[derive(Debug, Serialize, Deserialize, Builder, PartialEq, Clone)]
-#[builder(derive(Into))]
+#[derive(Debug, Serialize, PartialEq, Clone)]
 pub struct Jwk {
     /// The key details (includes private material).
-    #[builder(into)]
     #[serde(flatten)]
-    pub key: Key,
+    key: Key,
     /// The key use for this key.
     #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
     pub key_use: Option<KeyUse>,
     /// The key operations for this key.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[builder(with = <_>::from_iter)]
-    #[serde(rename = "key_ops")]
+    #[serde(rename = "key_ops", skip_serializing_if = "Option::is_none")]
     pub key_operations: Option<Vec<KeyOperation>>,
-    /// The algorithm of this key.
-    #[builder(into)]
+    /// The optional JWK-level algorithm (`alg`) for non-`AKP` keys.
+    ///
+    /// Always `None` for `AKP` keys (RFC 9964), whose `alg` is stored directly
+    /// on [`AkpPublicKey`]. Use [`Self::algorithm`] to read the effective
+    /// algorithm for any key type.
     #[serde(rename = "alg", skip_serializing_if = "Option::is_none")]
-    pub algorithm: Option<String>,
+    algorithm: Option<String>,
     /// The key ID of this key.
-    #[builder(into)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kid: Option<String>,
     /// X.509 URL (RFC 7517 §4.6).
     ///
     /// See [`PublicJwk::x5u`] for rationale.
-    #[builder(skip)]
-    #[serde(rename = "x5u", default, skip_serializing)]
+    #[serde(skip_serializing)]
     pub x5u: Option<String>,
 }
 
+#[bon::bon]
 impl Jwk {
+    /// Creates a new [`Jwk`].
+    #[builder(derive(Into))]
+    pub fn new(
+        /// The key details (includes private material).
+        #[builder(into)]
+        key: Key,
+        /// The key use for this key.
+        key_use: Option<KeyUse>,
+        /// The key operations for this key.
+        #[builder(with = <_>::from_iter)]
+        key_operations: Option<Vec<KeyOperation>>,
+        /// The optional JWK-level `alg` parameter for non-`AKP` keys.
+        ///
+        /// The builder ignores this parameter for [`Key::Akp`] keys because
+        /// [`AkpPublicKey`] stores `alg` as a required field.
+        #[builder(into)]
+        algorithm: Option<String>,
+        /// The key ID of this key.
+        #[builder(into)]
+        kid: Option<String>,
+    ) -> Self {
+        let algorithm = if matches!(key, Key::Akp(_)) {
+            None
+        } else {
+            algorithm
+        };
+        Self {
+            key,
+            key_use,
+            key_operations,
+            algorithm,
+            kid,
+            x5u: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WireAkpKey {
+    #[serde(rename = "pub", with = "base64url")]
+    r#pub: Vec<u8>,
+    #[serde(rename = "priv", with = "option_base64url", default)]
+    r#priv: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kty")]
+enum WireKey {
+    #[serde(rename = "RSA")]
+    Rsa(RsaKey),
+    #[serde(rename = "EC")]
+    Ec(EcKey),
+    #[serde(rename = "OKP")]
+    Okp(OkpKey),
+    #[serde(rename = "AKP")]
+    Akp(WireAkpKey),
+    #[serde(rename = "oct")]
+    Oct(OctKey),
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Deserialize)]
+struct WireJwk {
+    #[serde(flatten)]
+    key: WireKey,
+    #[serde(rename = "use")]
+    key_use: Option<KeyUse>,
+    #[serde(rename = "key_ops")]
+    key_operations: Option<Vec<KeyOperation>>,
+    #[serde(rename = "alg")]
+    algorithm: Option<String>,
+    kid: Option<String>,
+    #[serde(rename = "x5u", default)]
+    x5u: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Jwk {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireJwk::deserialize(deserializer)?;
+        let (key, algorithm) = match wire.key {
+            WireKey::Rsa(rsa) => (Key::Rsa(rsa), wire.algorithm),
+            WireKey::Ec(ec) => (Key::Ec(ec), wire.algorithm),
+            WireKey::Okp(okp) => (Key::Okp(okp), wire.algorithm),
+            WireKey::Akp(akp) => {
+                let alg = wire
+                    .algorithm
+                    .ok_or_else(|| serde::de::Error::missing_field("alg"))?;
+                (
+                    Key::Akp(AkpKey {
+                        public: AkpPublicKey {
+                            alg,
+                            r#pub: akp.r#pub,
+                        },
+                        r#priv: akp.r#priv,
+                    }),
+                    None,
+                )
+            }
+            WireKey::Oct(oct) => (Key::Oct(oct), wire.algorithm),
+            WireKey::Unknown => (Key::Unknown, wire.algorithm),
+        };
+
+        Ok(Self {
+            key,
+            key_use: wire.key_use,
+            key_operations: wire.key_operations,
+            algorithm,
+            kid: wire.kid,
+            x5u: wire.x5u,
+        })
+    }
+}
+
+impl Jwk {
+    /// Returns the key material.
+    #[must_use]
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+
+    /// Consumes the JWK and returns its key material.
+    #[must_use]
+    pub fn into_key(self) -> Key {
+        self.key
+    }
+
+    /// Returns the JWK's `alg` parameter, if present.
+    ///
+    /// For [`Key::Akp`] keys, this always returns `Some(&akp.public.alg)`.
+    #[must_use]
+    pub fn algorithm(&self) -> Option<&str> {
+        match &self.key {
+            Key::Akp(akp) => Some(akp.public.alg.as_str()),
+            _ => self.algorithm.as_deref(),
+        }
+    }
+
     /// Converts to a [`PublicJwk`] by stripping private key material.
     ///
     /// Returns `None` for symmetric (`Oct`) keys, which have no public
@@ -137,10 +273,10 @@ impl Jwk {
     }
 
     /// Returns a [`PrivateJwk`] if the underlying key has secret material
-    /// present: [`PrivateJwk::Asymmetric`] for RSA/EC/OKP keys carrying their
-    /// private parameters, [`PrivateJwk::Symmetric`] for `oct` keys (which are
-    /// nothing but secret material). Returns `None` for public-only or unknown
-    /// keys.
+    /// present: [`PrivateJwk::Asymmetric`] for RSA, EC, OKP, and AKP keys carrying
+    /// their private parameters, [`PrivateJwk::Symmetric`] for `oct` keys
+    /// (which are nothing but secret material). Returns `None` for public-only
+    /// or unknown keys.
     #[must_use]
     pub fn private_jwk(&self) -> Option<PrivateJwk> {
         if let Key::Oct(oct) = &self.key {
@@ -165,40 +301,100 @@ impl Jwk {
     }
 }
 
-/// An asymmetric JSON Web Key with guaranteed private material (RFC 7517 §4).
+/// An asymmetric JSON Web Key with guaranteed private material (RFC 7517 §4, RFC 9964).
 ///
-/// Like [`Jwk`], but the key is a [`PrivateKey`] — the private exponent `d` is
-/// guaranteed present, so the public half is always derivable
-/// ([`public_jwk`](Self::public_jwk) and [`thumbprint`](Self::thumbprint) are
-/// infallible). Obtained via [`Jwk::private_jwk()`] (as the
-/// [`PrivateJwk::Asymmetric`] variant); to serialize/deserialize, convert
-/// to/from [`Jwk`].
+/// Like [`Jwk`], but the key is a [`PrivateKey`] — its private key parameter
+/// (`d` or `priv`) is guaranteed present, so the public half is always
+/// derivable ([`public_jwk`](Self::public_jwk) and
+/// [`thumbprint`](Self::thumbprint) are infallible). Obtained via
+/// [`Jwk::private_jwk()`] (as the [`PrivateJwk::Asymmetric`] variant); to
+/// serialize/deserialize, convert to/from [`Jwk`].
 #[non_exhaustive]
-#[derive(Debug, Builder, PartialEq, Clone)]
-#[builder(derive(Into))]
+#[derive(Debug, PartialEq, Clone)]
 pub struct AsymmetricPrivateJwk {
     /// The private key (guaranteed to contain private material).
-    #[builder(into)]
-    pub key: PrivateKey,
+    key: PrivateKey,
     /// The key use for this key.
     pub key_use: Option<KeyUse>,
     /// The key operations for this key.
-    #[builder(with = <_>::from_iter)]
     pub key_operations: Option<Vec<KeyOperation>>,
-    /// The algorithm of this key.
-    #[builder(into)]
-    pub algorithm: Option<String>,
+    /// The optional JWK-level algorithm (`alg`) for non-`AKP` keys.
+    ///
+    /// Always `None` for `AKP` keys (RFC 9964), whose `alg` is stored directly
+    /// on [`AkpPublicKey`]. Use [`Self::algorithm`] to read the effective
+    /// algorithm for any key type.
+    algorithm: Option<String>,
     /// The key ID of this key.
-    #[builder(into)]
     pub kid: Option<String>,
     /// X.509 URL (RFC 7517 §4.6).
     ///
     /// See [`PublicJwk::x5u`] for rationale.
-    #[builder(skip)]
     pub x5u: Option<String>,
 }
 
+#[bon::bon]
 impl AsymmetricPrivateJwk {
+    /// Creates a new [`AsymmetricPrivateJwk`].
+    #[builder(derive(Into))]
+    pub fn new(
+        /// The private key (guaranteed to contain private material).
+        #[builder(into)]
+        key: PrivateKey,
+        /// The key use for this key.
+        key_use: Option<KeyUse>,
+        /// The key operations for this key.
+        #[builder(with = <_>::from_iter)]
+        key_operations: Option<Vec<KeyOperation>>,
+        /// The optional JWK-level `alg` parameter for non-`AKP` keys.
+        ///
+        /// The builder ignores this parameter for [`PrivateKey::Akp`] keys
+        /// because [`AkpPublicKey`] stores `alg` as a required field.
+        #[builder(into)]
+        algorithm: Option<String>,
+        /// The key ID of this key.
+        #[builder(into)]
+        kid: Option<String>,
+    ) -> Self {
+        let algorithm = if matches!(key, PrivateKey::Akp(_)) {
+            None
+        } else {
+            algorithm
+        };
+        Self {
+            key,
+            key_use,
+            key_operations,
+            algorithm,
+            kid,
+            x5u: None,
+        }
+    }
+}
+
+impl AsymmetricPrivateJwk {
+    /// Returns the private key material.
+    #[must_use]
+    pub fn key(&self) -> &PrivateKey {
+        &self.key
+    }
+
+    /// Consumes the JWK and returns its private key material.
+    #[must_use]
+    pub fn into_key(self) -> PrivateKey {
+        self.key
+    }
+
+    /// Returns the JWK's `alg` parameter, if present.
+    ///
+    /// For [`PrivateKey::Akp`] keys, this always returns `Some(&akp.public.alg)`.
+    #[must_use]
+    pub fn algorithm(&self) -> Option<&str> {
+        match &self.key {
+            PrivateKey::Akp(akp) => Some(akp.public.alg.as_str()),
+            _ => self.algorithm.as_deref(),
+        }
+    }
+
     /// Converts to a [`PublicJwk`] by stripping private key material.
     #[must_use]
     pub fn public_jwk(&self) -> PublicJwk {
@@ -213,7 +409,7 @@ impl AsymmetricPrivateJwk {
         }
     }
 
-    /// Returns the JWK thumbprint (RFC 7638) for the key.
+    /// Returns the JWK thumbprint (RFC 7638 / RFC 9964) for the key.
     #[must_use]
     pub fn thumbprint(&self) -> String {
         self.public_jwk().thumbprint()
@@ -291,7 +487,7 @@ impl From<SymmetricJwk> for Jwk {
 #[non_exhaustive]
 #[derive(Debug, PartialEq, Clone)]
 pub enum PrivateJwk {
-    /// An asymmetric (RSA/EC/OKP) key with private parameters present.
+    /// An asymmetric (RSA, EC, OKP, or AKP) key with private parameters present.
     // Boxed: RSA private parameters make this variant much larger than the
     // symmetric one.
     Asymmetric(Box<AsymmetricPrivateJwk>),

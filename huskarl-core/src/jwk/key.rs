@@ -302,6 +302,75 @@ where
     }
 }
 
+/// An Algorithm Key Pair private key (RFC 9964).
+///
+/// Composes [`AkpPublicKey`] with the private key parameter `priv`.
+#[non_exhaustive]
+#[derive(Serialize, Deserialize, Builder, PartialEq, Clone)]
+#[builder(derive(Into))]
+pub struct AkpKey {
+    /// The public key components (`alg` and `pub`).
+    #[serde(flatten)]
+    #[builder(into)]
+    pub public: AkpPublicKey,
+    /// The private key value (`priv`).
+    #[builder(with = <_>::from_iter)]
+    #[serde(
+        rename = "priv",
+        with = "option_base64url",
+        skip_serializing_if = "Option::is_none",
+        default
+    )]
+    pub r#priv: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for AkpKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AkpKey")
+            .field("public", &self.public)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Zeroize for AkpKey {
+    fn zeroize(&mut self) {
+        self.r#priv.zeroize();
+    }
+}
+
+impl Drop for AkpKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl From<AkpKey> for AkpPublicKey {
+    fn from(mut key: AkpKey) -> Self {
+        std::mem::replace(
+            &mut key.public,
+            AkpPublicKey {
+                alg: String::new(),
+                r#pub: vec![],
+            },
+        )
+    }
+}
+
+impl From<AkpKey> for Key {
+    fn from(value: AkpKey) -> Self {
+        Self::Akp(value)
+    }
+}
+
+impl<S: akp_key_builder::State> From<AkpKeyBuilder<S>> for Key
+where
+    S: akp_key_builder::IsComplete,
+{
+    fn from(value: AkpKeyBuilder<S>) -> Self {
+        Self::Akp(value.build())
+    }
+}
+
 /// A symmetric octet sequence key (RFC 7518 §6.4).
 ///
 /// Used for HMAC signing and symmetric encryption (e.g., `A128KW`).
@@ -357,7 +426,7 @@ where
     }
 }
 
-/// A JSON Web Key with private key material (RFC 7517/7518).
+/// A JSON Web Key with private key material (RFC 7517, RFC 7518, RFC 8037, and RFC 9964).
 ///
 /// Superset of [`PublicKey`] — includes all asymmetric key types plus symmetric
 /// (`oct`) keys.
@@ -374,6 +443,9 @@ pub enum Key {
     /// An Octet Key Pair private key.
     #[serde(rename = "OKP")]
     Okp(OkpKey),
+    /// An Algorithm Key Pair private key (RFC 9964).
+    #[serde(rename = "AKP")]
+    Akp(AkpKey),
     /// A symmetric octet sequence key.
     #[serde(rename = "oct")]
     Oct(OctKey),
@@ -391,6 +463,7 @@ impl Key {
             Key::Rsa(rsa) => Some(PublicKey::Rsa(rsa.public.clone())),
             Key::Ec(ec) => Some(PublicKey::Ec(ec.public.clone())),
             Key::Okp(okp) => Some(PublicKey::Okp(okp.public.clone())),
+            Key::Akp(akp) => Some(PublicKey::Akp(akp.public.clone())),
             Key::Oct(_) | Key::Unknown => None,
         }
     }
@@ -404,6 +477,7 @@ impl Key {
             Key::Rsa(rsa) => rsa.private_key().map(PrivateKey::Rsa),
             Key::Ec(ec) => ec.private_key().map(PrivateKey::Ec),
             Key::Okp(okp) => okp.private_key().map(PrivateKey::Okp),
+            Key::Akp(akp) => akp.private_key().map(PrivateKey::Akp),
             Key::Oct(_) | Key::Unknown => None,
         }
     }

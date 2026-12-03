@@ -69,10 +69,11 @@ impl AsymmetricPublicKey {
         }
 
         #[cfg(feature = "tracing")]
-        let key_type = match &key.key {
+        let key_type = match key.key() {
             jwk::PublicKey::Rsa(_) => "RSA",
             jwk::PublicKey::Ec(_) => "EC",
             jwk::PublicKey::Okp(_) => "OKP",
+            jwk::PublicKey::Akp(_) => "AKP",
             _ => "unknown",
         };
         let verifying_key = Key::new(key).await?;
@@ -141,6 +142,7 @@ fn unsupported_key(key: &jwk::PublicKey, alg: Option<&str>) -> VerifierKeyError 
         jwk::PublicKey::Rsa(_) => "kty RSA".to_string(),
         jwk::PublicKey::Ec(ec) => format!("kty EC, crv {}", ec.crv),
         jwk::PublicKey::Okp(okp) => format!("kty OKP, crv {}", okp.crv),
+        jwk::PublicKey::Akp(_) => "kty AKP".to_string(),
         _ => "unrecognized kty".to_string(),
     };
     VerifierKeyError::UnsupportedKey {
@@ -282,23 +284,21 @@ impl Key {
             .inspect_err(|_| crate::diagnostics::failure("crypto_unavailable"))
             .context(WebCryptoUnavailableSnafu)?;
 
-        match &jwk.key {
+        match jwk.key() {
             jwk::PublicKey::Ec(ec_public_key)
-                if jwk.algorithm.as_ref().is_none_or(|a| a == "ES256")
-                    && ec_public_key.crv == "P-256" =>
+                if jwk.algorithm().is_none_or(|a| a == "ES256") && ec_public_key.crv == "P-256" =>
             {
                 Ok(Key::Es256(create_ec_key(&crypto, "P-256", &jwk).await?))
             }
             jwk::PublicKey::Ec(ec_public_key)
-                if jwk.algorithm.as_ref().is_none_or(|a| a == "ES384")
-                    && ec_public_key.crv == "P-384" =>
+                if jwk.algorithm().is_none_or(|a| a == "ES384") && ec_public_key.crv == "P-384" =>
             {
                 Ok(Key::Es384(create_ec_key(&crypto, "P-384", &jwk).await?))
             }
             jwk::PublicKey::Rsa(rsa_key) => {
                 // `alg` → import params + `Key` variant; no `alg` imports all six.
                 type RsaImport = (&'static str, &'static str, fn(CryptoKey) -> Key);
-                let selected: Option<RsaImport> = match jwk.algorithm.as_deref() {
+                let selected: Option<RsaImport> = match jwk.algorithm() {
                     None => None,
                     Some("RS256") => Some(("RSASSA-PKCS1-v1_5", "SHA-256", Key::Rs256)),
                     Some("RS384") => Some(("RSASSA-PKCS1-v1_5", "SHA-384", Key::Rs384)),
@@ -307,7 +307,7 @@ impl Key {
                     Some("PS384") => Some(("RSA-PSS", "SHA-384", Key::Ps384)),
                     Some("PS512") => Some(("RSA-PSS", "SHA-512", Key::Ps512)),
                     Some(alg) => {
-                        return Err(unsupported_key(&jwk.key, Some(alg)).into());
+                        return Err(unsupported_key(jwk.key(), Some(alg)).into());
                     }
                 };
                 check_rsa_modulus(rsa_key)?;
@@ -330,8 +330,7 @@ impl Key {
             }
             jwk::PublicKey::Okp(_)
                 if jwk
-                    .algorithm
-                    .as_ref()
+                    .algorithm()
                     .is_none_or(|alg| alg == "EdDSA" || alg == "Ed25519") =>
             {
                 Ok(Key::Ed25519(
@@ -347,7 +346,7 @@ impl Key {
                     })?,
                 ))
             }
-            key => Err(unsupported_key(key, jwk.algorithm.as_deref()).into()),
+            key => Err(unsupported_key(key, jwk.algorithm()).into()),
         }
     }
 
@@ -533,8 +532,16 @@ mod tests {
             .await
             .public_key_jwk()
             .into_owned();
-        jwk.algorithm = alg.map(str::to_string);
-        jwk
+        let key_use = jwk.key_use;
+        let key_operations = jwk.key_operations.take();
+        let kid = jwk.kid.take();
+        jwk::PublicJwk::builder()
+            .key(jwk.into_key())
+            .maybe_key_use(key_use)
+            .maybe_key_operations(key_operations)
+            .maybe_algorithm(alg)
+            .maybe_kid(kid)
+            .build()
     }
 
     /// Regression guard: a signer's exported public JWK must advertise the

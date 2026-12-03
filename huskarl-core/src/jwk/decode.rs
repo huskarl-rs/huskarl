@@ -116,7 +116,7 @@ mod tests {
         let PrivateJwk::Asymmetric(jwk) = jwk else {
             panic!("an EC private JWK must parse as the Asymmetric variant");
         };
-        assert_eq!(jwk.algorithm.as_deref(), Some("ES256"));
+        assert_eq!(jwk.algorithm(), Some("ES256"));
     }
 
     #[test]

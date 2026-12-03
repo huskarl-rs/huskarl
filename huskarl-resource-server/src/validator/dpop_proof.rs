@@ -271,6 +271,39 @@ impl DPoPProofError {
     }
 }
 
+/// Errors from `DPoP` proof structural validation.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum DPoPProofError {
+    /// Not a valid compact JWS.
+    #[snafu(display("bad DPoP proof format"))]
+    BadFormat {
+        /// The underlying parse error.
+        source: JwsParseError,
+    },
+    /// No embedded JWK in proof header.
+    #[snafu(display("DPoP proof is missing the 'jwk' header"))]
+    MissingJwkHeader,
+    /// JWK contains `x5u`, rejected for SSRF prevention.
+    #[snafu(display("DPoP proof JWK contains unsupported x5u parameter"))]
+    JwkX5u,
+    /// JWK contains private-key material, forbidden by RFC 9449 §4.2.
+    #[snafu(display("DPoP proof JWK contains private-key material"))]
+    JwkPrivateKey,
+    /// Cannot create verifier from embedded JWK.
+    #[snafu(display("failed to create DPoP verification key"))]
+    CreateVerifier {
+        /// The underlying error.
+        source: CreateVerifierError,
+    },
+    /// JWT validation failed (signature, expiry, typ, alg, etc.).
+    #[snafu(display("invalid DPoP proof"))]
+    InvalidProof {
+        /// The underlying validation error.
+        source: JwtValidationError,
+    },
+}
+
 #[cfg(test)]
 #[cfg(all(not(target_family = "wasm"), feature = "default-jws-verifier-platform"))]
 mod tests {
@@ -313,6 +346,18 @@ mod tests {
         assert!(matches!(err, DPoPProofError::JwkPrivateKey), "got {err:?}");
     }
 
+    /// RFC 9449 §4.2 + RFC 9964: an `AKP` proof `jwk` carrying `priv` MUST be rejected.
+    #[tokio::test]
+    async fn proof_akp_jwk_with_priv_is_rejected() {
+        let jwk = r#"{"kty":"AKP","alg":"ML-DSA-65","pub":"AQIDBA","priv":"c2VjcmV0"}"#;
+        let err = validator()
+            .validate(&proof_with_jwk(jwk))
+            .await
+            .err()
+            .expect("validation should fail");
+        assert!(matches!(err, DPoPProofError::JwkPrivateKey), "got {err:?}");
+    }
+
     /// Control: the same proof without `d` gets past the JWK header checks
     /// (it fails later, on its garbage signature).
     #[tokio::test]
@@ -325,37 +370,4 @@ mod tests {
             .expect("validation should fail");
         assert!(!matches!(err, DPoPProofError::JwkPrivateKey), "got {err:?}");
     }
-}
-
-/// Errors from `DPoP` proof structural validation.
-#[derive(Debug, Snafu)]
-#[non_exhaustive]
-pub enum DPoPProofError {
-    /// Not a valid compact JWS.
-    #[snafu(display("bad DPoP proof format"))]
-    BadFormat {
-        /// The underlying parse error.
-        source: JwsParseError,
-    },
-    /// No embedded JWK in proof header.
-    #[snafu(display("DPoP proof is missing the 'jwk' header"))]
-    MissingJwkHeader,
-    /// JWK contains `x5u`, rejected for SSRF prevention.
-    #[snafu(display("DPoP proof JWK contains unsupported x5u parameter"))]
-    JwkX5u,
-    /// JWK contains private-key material, forbidden by RFC 9449 §4.2.
-    #[snafu(display("DPoP proof JWK contains private-key material"))]
-    JwkPrivateKey,
-    /// Cannot create verifier from embedded JWK.
-    #[snafu(display("failed to create DPoP verification key"))]
-    CreateVerifier {
-        /// The underlying error.
-        source: CreateVerifierError,
-    },
-    /// JWT validation failed (signature, expiry, typ, alg, etc.).
-    #[snafu(display("invalid DPoP proof"))]
-    InvalidProof {
-        /// The underlying validation error.
-        source: JwtValidationError,
-    },
 }
