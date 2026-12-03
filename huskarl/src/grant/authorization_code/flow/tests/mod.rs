@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     core::{
         client_auth::NoAuth,
-        dpop::SessionKeyedDPoP,
+        dpop::SessionKeyedDpop,
         http::{HttpClient, HttpResponse, Idempotency},
         platform::{Duration, MaybeSendBoxFuture},
         server_metadata::AuthorizationServerMetadata,
@@ -147,7 +147,7 @@ async fn session_keyed_par_grant(http: RecordingHttp) -> Grant {
         .client_id("client")
         .http_client(http)
         .client_auth(NoAuth)
-        .dpop(SessionKeyedDPoP::new())
+        .dpop(SessionKeyedDpop::new())
         .token_endpoint("https://as.example.com/token".parse().unwrap())
         .authorization_endpoint("https://as.example.com/authorize".parse().unwrap())
         .pushed_authorization_request_endpoint("https://as.example.com/par".parse().unwrap())

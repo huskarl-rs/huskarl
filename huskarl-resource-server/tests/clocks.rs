@@ -20,7 +20,10 @@ use huskarl_resource_server::{
                 JwsVerifier, JwsVerifierFactory, JwsVerifierPlatform, KeyMatch, VerifyError,
             },
         },
-        dpop::{DPoPNonceChecker, NonceCheck, hash_access_token_for_dpop},
+        dpop::{
+            DpopNonceChecker, DpopProofError, DpopProofValidator, NonceCheck,
+            hash_access_token_for_dpop,
+        },
         http::{HttpClient, HttpResponse, Idempotency},
         jwt::{
             Jwt,
@@ -34,7 +37,6 @@ use huskarl_resource_server::{
     validator::{
         AccessTokenValidator,
         custom::CustomValidator,
-        dpop_proof::{DPoPProofError, DPoPProofValidator},
         error::{TokenBindingError, ValidateHeadersError},
         introspection::{IntrospectionValidateError, IntrospectionValidator},
         rfc9068::Rfc9068Validator,
@@ -65,7 +67,7 @@ impl NonceClock {
     }
 }
 
-impl DPoPNonceChecker for NonceClock {
+impl DpopNonceChecker for NonceClock {
     fn check_nonce<'a>(
         &'a self,
         _nonce: Option<&'a str>,
@@ -183,7 +185,7 @@ async fn check_bound_request(
     assert!(matches!(
         request(&validator, &headers).await,
         Err(ValidateHeadersError::Binding {
-            source: TokenBindingError::DPoPBinding { .. },
+            source: TokenBindingError::DpopBinding { .. },
             ..
         })
     ));
@@ -313,7 +315,7 @@ async fn standalone_proof_future_iat_boundary(#[case] leeway: Duration) {
     let clock = time();
     let key = PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap();
     let proof = sign_proof(&key, "token", NOW).await;
-    let validator = DPoPProofValidator::builder()
+    let validator = DpopProofValidator::builder()
         .jws_verifier_platform(Arc::new(NativeVerifierPlatform))
         .clock(clock.clone())
         .clock_leeway(leeway)
@@ -322,7 +324,7 @@ async fn standalone_proof_future_iat_boundary(#[case] leeway: Duration) {
     clock.set_wall_time(boundary.checked_sub(Duration::from_nanos(1)).unwrap());
     assert!(matches!(
         validator.validate(&proof).await,
-        Err(DPoPProofError::InvalidProof {
+        Err(DpopProofError::InvalidProof {
             source: JwtValidationError::IssuedInFuture { .. }
         })
     ));
@@ -452,7 +454,7 @@ async fn introspection_response_proof_and_nonce_share_clock(#[case] leeway: Dura
     assert!(matches!(
         request(&validator, &headers).await,
         Err(IntrospectionValidateError::Binding {
-            source: TokenBindingError::DPoPBinding { .. },
+            source: TokenBindingError::DpopBinding { .. },
             ..
         })
     ));

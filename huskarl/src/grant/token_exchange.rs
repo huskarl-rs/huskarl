@@ -19,7 +19,7 @@ use crate::{
         EndpointUrl, Error,
         client_auth::ClientAuthentication,
         crypto::signer::AsymmetricJwsSignerSelector,
-        dpop::{AuthorizationServerDPoP, NoDPoP},
+        dpop::{AuthorizationServerDpop, NoDpop},
         http::HttpClient,
         platform::MaybeSendBoxFuture,
         secrets::SecretString,
@@ -79,12 +79,12 @@ pub struct TokenExchangeGrant {
     #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
     client_auth: Option<Arc<dyn ClientAuthentication>>,
 
-    /// The `DPoP` signer. Defaults to [`NoDPoP`] (no token sender-constraining).
+    /// The `DPoP` signer. Defaults to [`NoDpop`] (no token sender-constraining).
     #[builder(
-        with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>,
-        default = Arc::new(NoDPoP),
+        with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>,
+        default = Arc::new(NoDpop),
     )]
-    dpop: Arc<dyn AuthorizationServerDPoP>,
+    dpop: Arc<dyn AuthorizationServerDpop>,
 
     /// The authorization server's issuer identifier, when known.
     ///
@@ -124,7 +124,7 @@ impl TokenExchangeGrant {
     /// # Errors
     ///
     /// Returns an error unless the configured `DPoP` is
-    /// [`SessionKeyedDPoP`](crate::core::dpop::SessionKeyedDPoP).
+    /// [`SessionKeyedDpop`](crate::core::dpop::SessionKeyedDpop).
     pub fn with_session_dpop_key(
         &self,
         key: impl AsymmetricJwsSignerSelector + 'static,
@@ -178,7 +178,7 @@ impl OAuth2ExchangeGrant for TokenExchangeGrant {
         &self.effective_token_endpoint
     }
 
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn AuthorizationServerDpop {
         self.dpop.as_ref()
     }
 
@@ -573,7 +573,7 @@ mod session_dpop_tests {
         SecurityToken, SecurityTokenType, TokenExchangeGrant, TokenExchangeGrantParameters,
     };
     use crate::{
-        core::{client_auth::NoAuth, dpop::SessionKeyedDPoP},
+        core::{client_auth::NoAuth, dpop::SessionKeyedDpop},
         grant::core::OAuth2ExchangeGrant,
         token::AccessToken,
     };
@@ -600,7 +600,7 @@ mod session_dpop_tests {
             .client_id("client")
             .http_client(http_client())
             .client_auth(NoAuth)
-            .dpop(SessionKeyedDPoP::new())
+            .dpop(SessionKeyedDpop::new())
             .build()
             .with_session_dpop_key(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
             .unwrap();
@@ -640,7 +640,7 @@ mod session_dpop_tests {
         mock.assert();
         assert!(matches!(
             response.unwrap().access_token(),
-            AccessToken::DPoP(_)
+            AccessToken::Dpop(_)
         ));
     }
 }
@@ -650,7 +650,7 @@ impl<S: token_exchange_grant_builder::State> TokenExchangeGrantBuilder<S> {
     ///
     /// Call this before `client_id`, `client_auth`, or `dpop`. These setters
     /// are unavailable afterward, even when the configuration uses
-    /// [`NoDPoP`].
+    /// [`NoDpop`].
     pub fn client(
         self,
         client: &crate::grant::ClientConfiguration,

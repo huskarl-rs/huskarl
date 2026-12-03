@@ -7,7 +7,7 @@ use crate::{
         EndpointUrl, Error, RetryAdvice,
         client_auth::{AuthenticationContext, AuthenticationParams, ClientAuthentication},
         crypto::verifier::JwsVerifier,
-        dpop::AuthorizationServerDPoP,
+        dpop::AuthorizationServerDpop,
         http::HttpClient,
         platform::{MaybeSend, MaybeSendSync},
         time::{Clock, PlatformClock},
@@ -132,7 +132,7 @@ pub trait OAuth2ExchangeGrant: MaybeSendSync {
     }
 
     /// Returns the configured `DPoP` implementation (if any).
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP;
+    fn dpop(&self) -> &dyn AuthorizationServerDpop;
 
     /// Returns the grant's resolved JWS verifier, if it has one.
     ///

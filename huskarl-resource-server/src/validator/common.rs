@@ -7,7 +7,7 @@ use crate::{
     core::jwt::validator::JwtValidator,
     validator::{
         ValidationResult,
-        binding::{DPoPBindingChecker, check_token_binding},
+        binding::{DpopBindingChecker, check_token_binding},
         error::{BindingSnafu, ExtractSnafu, InvalidJwtSnafu, ValidateHeadersError},
         extract::extract_token,
     },
@@ -16,7 +16,7 @@ use crate::{
 pub(super) struct ValidatorInner {
     pub clock: std::sync::Arc<dyn crate::core::time::Clock>,
     pub jwt_validator: JwtValidator,
-    pub dpop_binding_checker: DPoPBindingChecker,
+    pub dpop_binding_checker: DpopBindingChecker,
     pub token_header: HeaderName,
     /// If `true`, tokens without a `cnf.x5t#S256` certificate binding are rejected.
     pub require_mtls: bool,

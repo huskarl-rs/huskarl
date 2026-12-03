@@ -104,7 +104,7 @@ let refresh = RefreshGrant::builder()
 
 For a confidential client, replace `NoAuth` with your authentication
 implementation. To enable DPoP, set `dpop` on the shared configuration; it
-defaults to [`NoDPoP`](crate::core::dpop::NoDPoP). Grants share the authentication
+defaults to [`NoDpop`](crate::core::dpop::NoDpop). Grants share the authentication
 and DPoP implementations, including their state.
 
 Call `client` before `client_id`, `client_auth`, or `dpop`; those setters are

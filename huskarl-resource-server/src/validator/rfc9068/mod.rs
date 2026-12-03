@@ -18,12 +18,12 @@ use crate::{
     core::{
         EndpointUrl, Error,
         crypto::verifier::{JwsVerifierFactory, JwsVerifierPlatform},
-        dpop::DPoPNonceChecker,
+        dpop::{DpopNonceChecker, DpopProofValidator},
         http::HttpClient,
         jwk::JwksSource,
         jwt::{
             JtiUniquenessChecker,
-            validator::{ClaimCheck, JwtValidator},
+            validator::{ClaimCheck, DEFAULT_CLOCK_LEEWAY, JwtValidator},
         },
         platform::MaybeSendSync,
         server_metadata::AuthorizationServerMetadata,
@@ -31,9 +31,8 @@ use crate::{
     },
     validator::{
         ValidationResult,
-        binding::DPoPBindingChecker,
+        binding::DpopBindingChecker,
         common::ValidatorInner,
-        dpop_proof::DPoPProofValidator,
         error::ValidateHeadersError,
         metadata::{ProvideValidatorMetadata, ValidatorMetadata},
     },
@@ -181,7 +180,7 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claim
         jws_verifier_factory: Arc<dyn JwsVerifierFactory>,
         jws_verifier_platform: Arc<dyn JwsVerifierPlatform>,
         jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
-        dpop_nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        dpop_nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         dpop_jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
         token_header: HeaderName,
         realm: Option<String>,
@@ -263,8 +262,8 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claim
         clock: Arc<dyn Clock>,
         /// Clock-skew leeway for the temporal checks on access tokens and
         /// `DPoP` proofs (RFC 9449 §11.1). Defaults to
-        /// [`DEFAULT_CLOCK_LEEWAY`](super::DEFAULT_CLOCK_LEEWAY).
-        #[builder(default = super::DEFAULT_CLOCK_LEEWAY)]
+        /// [`DEFAULT_CLOCK_LEEWAY`].
+        #[builder(default = DEFAULT_CLOCK_LEEWAY)]
         clock_leeway: Duration,
         /// If `true`, Bearer tokens are rejected — all tokens must be DPoP-bound.
         ///
@@ -300,8 +299,8 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claim
         /// Optional server-side `DPoP` nonce enforcement (RFC 9449 §8). When set,
         /// proofs must carry a nonce this checker accepts; omitting it disables
         /// nonce enforcement.
-        #[builder(with = |checker: impl DPoPNonceChecker + 'static| Arc::new(checker) as Arc<dyn DPoPNonceChecker>)]
-        dpop_nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        #[builder(with = |checker: impl DpopNonceChecker + 'static| Arc::new(checker) as Arc<dyn DpopNonceChecker>)]
+        dpop_nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         /// Uniqueness checker for the `jti` of `DPoP` proofs (replay protection) —
         /// the proof-level counterpart to `token_jti_checker`.
         #[builder(
@@ -366,9 +365,9 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claim
             inner: ValidatorInner {
                 clock: clock.clone(),
                 jwt_validator,
-                dpop_binding_checker: DPoPBindingChecker {
+                dpop_binding_checker: DpopBindingChecker {
                     dpop_nonce_checker,
-                    proof_validator: DPoPProofValidator::builder()
+                    proof_validator: DpopProofValidator::builder()
                         .jws_verifier_platform(jws_verifier_platform)
                         .clock(clock)
                         .max_proof_age(max_dpop_proof_age)

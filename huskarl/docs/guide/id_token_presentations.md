@@ -81,7 +81,7 @@ and the consumer's context. It must:
 - Return `Ok(())` only after all checks succeed.
 
 A valid signature alone is insufficient. In particular, merely invoking the
-resource server's structural `DPoPProofValidator` does not fulfill this contract.
+resource server's structural `DpopProofValidator` does not fulfill this contract.
 Share replay protection state across requests and consumer instances as required
 by the deployment; recreating a verifier must not reset the replay defense.
 

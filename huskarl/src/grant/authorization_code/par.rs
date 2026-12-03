@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     core::{
-        EndpointUrl, Error, client_auth::AuthenticationParams, dpop::AuthorizationServerDPoP,
+        EndpointUrl, Error, client_auth::AuthenticationParams, dpop::AuthorizationServerDpop,
         http::HttpClient,
     },
     grant::{
@@ -39,7 +39,7 @@ pub(super) async fn make_par_call(
     par_url: &EndpointUrl,
     auth_params: AuthenticationParams<'_>,
     payload: &ParBody<'_>,
-    dpop: &dyn AuthorizationServerDPoP,
+    dpop: &dyn AuthorizationServerDpop,
     dpop_jkt: Option<&str>,
     now: jiff::Timestamp,
     clock: &dyn crate::core::time::Clock,
@@ -67,7 +67,7 @@ mod tests {
     use crate::{
         core::{
             client_auth::{AuthenticationContext, ClientAuthentication, NoAuth},
-            dpop::NoDPoP,
+            dpop::NoDpop,
             http::{HttpResponse, Idempotency},
             platform::MaybeSendBoxFuture,
         },
@@ -192,7 +192,7 @@ mod tests {
             &par_url,
             auth,
             &body,
-            &NoDPoP,
+            &NoDpop,
             None,
             jiff::Timestamp::UNIX_EPOCH,
             &crate::core::time::PlatformClock,
@@ -243,7 +243,7 @@ mod tests {
                 client_id: "client-1",
                 request: "jwt",
             },
-            &NoDPoP,
+            &NoDpop,
             None,
             jiff::Timestamp::UNIX_EPOCH,
             &crate::core::time::PlatformClock,

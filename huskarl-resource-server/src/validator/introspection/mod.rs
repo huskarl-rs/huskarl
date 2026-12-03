@@ -27,10 +27,13 @@ use crate::{
         EndpointUrl, Error,
         client_auth::ClientAuthentication,
         crypto::verifier::{JwsVerifierFactory, JwsVerifierPlatform},
-        dpop::DPoPNonceChecker,
+        dpop::{DpopNonceChecker, DpopProofValidator},
         http::HttpClient,
         jwk::JwksSource,
-        jwt::{JtiUniquenessChecker, validator::ClaimCheck},
+        jwt::{
+            JtiUniquenessChecker,
+            validator::{ClaimCheck, DEFAULT_CLOCK_LEEWAY},
+        },
         platform::{Duration, MaybeSendSync},
         server_metadata::{AuthorizationServerMetadata, missing_field},
         time::{Clock, PlatformClock},
@@ -38,8 +41,7 @@ use crate::{
     introspection::TokenIntrospection,
     validator::{
         AccessTokenValidator, ValidatedRequest, ValidationResult,
-        binding::{DPoPBindingChecker, check_token_binding},
-        dpop_proof::DPoPProofValidator,
+        binding::{DpopBindingChecker, check_token_binding},
         extract::extract_token,
         introspection::{
             error::{AudienceSnafu, BindingSnafu, CallSnafu, ExtractSnafu},
@@ -68,7 +70,7 @@ use crate::{
 pub struct IntrospectionValidator<Claims = ()> {
     token_introspection: TokenIntrospection,
     http_client: Arc<dyn HttpClient>,
-    dpop_binding_checker: DPoPBindingChecker,
+    dpop_binding_checker: DpopBindingChecker,
     token_header: HeaderName,
     issuer: Option<String>,
     realm: Option<String>,
@@ -145,7 +147,7 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator
         require_mtls: bool,
         jwks_uri: Option<EndpointUrl>,
         jws_verifier_platform: Arc<dyn JwsVerifierPlatform>,
-        dpop_nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        dpop_nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         dpop_jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
         jws_verifier_factory: Option<Arc<dyn JwsVerifierFactory>>,
         token_header: HeaderName,
@@ -261,8 +263,8 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator
         clock: Arc<dyn Clock>,
         /// Clock-skew leeway for the temporal checks on `DPoP` proofs and the
         /// RFC 9701 introspection-response JWT (RFC 9449 §11.1). Defaults to
-        /// [`DEFAULT_CLOCK_LEEWAY`](super::DEFAULT_CLOCK_LEEWAY).
-        #[builder(default = super::DEFAULT_CLOCK_LEEWAY)]
+        /// [`DEFAULT_CLOCK_LEEWAY`].
+        #[builder(default = DEFAULT_CLOCK_LEEWAY)]
         clock_leeway: Duration,
         /// If `true`, Bearer tokens are rejected — all tokens must be DPoP-bound.
         ///
@@ -289,8 +291,8 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator
         /// Optional server-side `DPoP` nonce enforcement (RFC 9449 §8). When set,
         /// proofs must carry a nonce this checker accepts; omitting it disables
         /// nonce enforcement.
-        #[builder(with = |checker: impl DPoPNonceChecker + 'static| Arc::new(checker) as Arc<dyn DPoPNonceChecker>)]
-        dpop_nonce_checker: Option<Arc<dyn DPoPNonceChecker>>,
+        #[builder(with = |checker: impl DpopNonceChecker + 'static| Arc::new(checker) as Arc<dyn DpopNonceChecker>)]
+        dpop_nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
         /// `DPoP` JTI uniqueness checker.
         #[builder(
             with = |checker: impl JtiUniquenessChecker + 'static| Arc::new(checker) as Arc<dyn JtiUniquenessChecker>,
@@ -360,9 +362,9 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator
         Ok(Self {
             token_introspection,
             http_client,
-            dpop_binding_checker: DPoPBindingChecker {
+            dpop_binding_checker: DpopBindingChecker {
                 dpop_nonce_checker,
-                proof_validator: DPoPProofValidator::builder()
+                proof_validator: DpopProofValidator::builder()
                     .jws_verifier_platform(jws_verifier_platform)
                     .clock(clock)
                     .max_proof_age(max_dpop_proof_age)

@@ -6,7 +6,7 @@ use bon::Builder;
 
 use crate::core::{
     client_auth::ClientAuthentication,
-    dpop::{AuthorizationServerDPoP, NoDPoP},
+    dpop::{AuthorizationServerDpop, NoDpop},
 };
 
 /// Client identity, authentication, and DPoP shared across grant types.
@@ -41,9 +41,9 @@ pub struct ClientConfiguration {
     /// The client's authentication method, or [`NoAuth`](crate::core::client_auth::NoAuth) for a public client.
     #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
     pub(crate) client_auth: Arc<dyn ClientAuthentication>,
-    /// The DPoP implementation. Defaults to [`NoDPoP`].
-    #[builder(default = Arc::new(NoDPoP), with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>)]
-    pub(crate) dpop: Arc<dyn AuthorizationServerDPoP>,
+    /// The DPoP implementation. Defaults to [`NoDpop`].
+    #[builder(default = Arc::new(NoDpop), with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>)]
+    pub(crate) dpop: Arc<dyn AuthorizationServerDpop>,
 }
 
 impl core::fmt::Debug for ClientConfiguration {

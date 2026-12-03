@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use tracing::{Instrument, instrument::WithSubscriber};
 
 use super::*;
-use crate::core::{dpop::NoDPoP, http::HttpResponse, platform::MaybeSendBoxFuture};
+use crate::core::{dpop::NoDpop, http::HttpResponse, platform::MaybeSendBoxFuture};
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -130,7 +130,7 @@ async fn levels_preserve_context_without_recording_secrets() {
                         .uri(&uri)
                         .form(&form)
                         .auth_params(AuthenticationParams::builder().build())
-                        .dpop(&NoDPoP)
+                        .dpop(&NoDpop)
                         .build();
                     let result: Result<serde_json::Value, Error> =
                         request.execute(&client, &clock).await.map(|(value, _)| value);
@@ -708,7 +708,7 @@ async fn custom_grant_type_is_recorded_on_exchange_without_other_form_fields() {
             .form(&form)
             .exchange_span(&exchange)
             .auth_params(AuthenticationParams::builder().build())
-            .dpop(&NoDPoP)
+            .dpop(&NoDpop)
             .build()
             .build_request()
             .await

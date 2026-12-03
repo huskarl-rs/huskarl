@@ -10,6 +10,7 @@ use huskarl::{
         crypto::verifier::{
             JwsVerifier, JwsVerifierFactory, JwsVerifierPlatform, MultiKeyVerifier,
         },
+        dpop::DpopProofValidator,
         jwt::{JtiUniquenessChecker, validator::JwtValidator},
         platform::MaybeSendBoxFuture,
     },
@@ -20,8 +21,7 @@ use huskarl_resource_server::{
     DefaultJwsVerifierPlatform,
     introspection::TokenIntrospection,
     validator::{
-        custom::CustomValidator, dpop_proof::DPoPProofValidator,
-        introspection::IntrospectionValidator, rfc9068::Rfc9068Validator,
+        custom::CustomValidator, introspection::IntrospectionValidator, rfc9068::Rfc9068Validator,
     },
 };
 
@@ -90,7 +90,7 @@ async fn exercise_builders(
         .jws_verifier_factory(factory.clone())
         .dpop_jti_checker(checker.clone());
     let _ = AuthorizationCodeGrant::builder().jws_verifier_factory(factory);
-    let _ = DPoPProofValidator::builder()
+    let _ = DpopProofValidator::builder()
         .jws_verifier_platform(DefaultJwsVerifierPlatform::default().into())
         .jti_checker(checker.clone())
         .build();
@@ -131,7 +131,7 @@ fn optional_setters_keep_none_inference() {
     let _ = CustomValidator::builder()
         .maybe_token_jti_checker(None)
         .maybe_dpop_jti_checker(None);
-    let _ = DPoPProofValidator::builder().maybe_jti_checker(None);
+    let _ = DpopProofValidator::builder().maybe_jti_checker(None);
     let _ = JwtValidator::builder().maybe_token_jti_checker(None);
     let _ = UserInfoClient::builder()
         .maybe_jws_verifier_factory(Some(Arc::new(Factory(Arc::new(AtomicUsize::new(0))))));

@@ -88,7 +88,7 @@ impl ToRfc6750Error for IntrospectionValidateError {
             // or a nonce checker down) is our failure, whichever check tripped
             // it, and a nonce challenge is routine churn, not a binding failure.
             TokenValidationError::Server { .. } => return ValidationOutcome::CallError,
-            TokenValidationError::Client(TokenErrorCode::UseDPoPNonce) => {
+            TokenValidationError::Client(TokenErrorCode::UseDpopNonce) => {
                 return ValidationOutcome::NonceRequired;
             }
             TokenValidationError::Client(_) => {}
@@ -126,7 +126,7 @@ mod tests {
                 },
             || IntrospectionCallError::UnexpectedJwtResponse
                 => |source| IntrospectionValidateError::Call {
-                    token_type: TokenType::DPoP,
+                    token_type: TokenType::Dpop,
                     source,
                 },
         }

@@ -11,7 +11,7 @@ use crate::{
             signer::AsymmetricJwsSignerSelector,
             verifier::{JwsVerifier, JwsVerifierFactory, JwsVerifierPlatform},
         },
-        dpop::{AuthorizationServerDPoP, NoDPoP},
+        dpop::{AuthorizationServerDpop, NoDpop},
         http::HttpClient,
         jwk::{JwksSource, JwksStartup},
         platform::Duration,
@@ -50,7 +50,7 @@ pub struct AuthorizationCodeGrant {
     pub(super) client_auth: Arc<dyn ClientAuthentication>,
 
     /// The `DPoP` signer.
-    pub(super) dpop: Arc<dyn AuthorizationServerDPoP>,
+    pub(super) dpop: Arc<dyn AuthorizationServerDpop>,
 
     /// The issuer for tokens created by the authorization server.
     pub(super) issuer: Option<String>,
@@ -167,7 +167,7 @@ impl AuthorizationCodeGrant {
     /// # Errors
     ///
     /// Returns an error unless the configured `DPoP` is
-    /// [`SessionKeyedDPoP`](crate::core::dpop::SessionKeyedDPoP).
+    /// [`SessionKeyedDpop`](crate::core::dpop::SessionKeyedDpop).
     pub fn with_session_dpop_key(
         &self,
         key: impl AsymmetricJwsSignerSelector + 'static,
@@ -310,12 +310,12 @@ impl AuthorizationCodeGrant {
         /// that sends only its `client_id`.
         #[builder(with = |auth: impl ClientAuthentication + 'static| Arc::new(auth) as Arc<dyn ClientAuthentication>)]
         client_auth: Arc<dyn ClientAuthentication>,
-        /// The `DPoP` signer. Defaults to [`NoDPoP`] (no token sender-constraining).
+        /// The `DPoP` signer. Defaults to [`NoDpop`] (no token sender-constraining).
         #[builder(
-            with = |dpop: impl AuthorizationServerDPoP + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDPoP>,
-            default = Arc::new(NoDPoP),
+            with = |dpop: impl AuthorizationServerDpop + 'static| Arc::new(dpop) as Arc<dyn AuthorizationServerDpop>,
+            default = Arc::new(NoDpop),
         )]
-        dpop: Arc<dyn AuthorizationServerDPoP>,
+        dpop: Arc<dyn AuthorizationServerDpop>,
         /// The authorization server's exact issuer identifier.
         ///
         /// It is required for OIDC, JARM, RFC 9207 response-issuer validation,
@@ -666,7 +666,7 @@ impl OAuth2ExchangeGrant for AuthorizationCodeGrant {
         &self.effective_token_endpoint
     }
 
-    fn dpop(&self) -> &dyn AuthorizationServerDPoP {
+    fn dpop(&self) -> &dyn AuthorizationServerDpop {
         self.dpop.as_ref()
     }
 
@@ -739,7 +739,7 @@ impl<S: authorization_code_grant_builder::State> AuthorizationCodeGrantBuilder<S
     ///
     /// Call this before `client_id`, `client_auth`, or `dpop`. These setters
     /// are unavailable afterward, even when the configuration uses
-    /// [`NoDPoP`].
+    /// [`NoDpop`].
     pub fn client(
         self,
         client: &crate::grant::ClientConfiguration,

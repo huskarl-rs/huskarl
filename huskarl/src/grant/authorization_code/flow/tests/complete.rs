@@ -33,7 +33,7 @@ async fn session_key_signs_par_and_token() {
 
     assert!(matches!(
         completed.token_response.access_token(),
-        AccessToken::DPoP(_)
+        AccessToken::Dpop(_)
     ));
 
     let seen = http.seen.lock().unwrap();
@@ -70,7 +70,7 @@ async fn unavailable_key_at_complete_is_rejected(#[case] dpop_configured: bool) 
         .with_session_dpop_key(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
         .unwrap();
     if !dpop_configured {
-        completion_grant.dpop = Arc::new(crate::core::dpop::NoDPoP);
+        completion_grant.dpop = Arc::new(crate::core::dpop::NoDpop);
     }
     let result = completion_grant
         .complete(
@@ -128,7 +128,7 @@ async fn rotated_key_at_complete_uses_original(#[case] retain_original: bool) {
 
     use crate::core::{
         crypto::signer::{AsymmetricJwsSignerSelector as _, MultiKeySigner},
-        dpop::DPoP,
+        dpop::Dpop,
     };
 
     let http = TokenProofHttp::default();
@@ -137,7 +137,7 @@ async fn rotated_key_at_complete_uses_original(#[case] retain_original: bool) {
     let original = original_key.select_asymmetric_signer().await;
     let mut grant = session_keyed_par_grant(http.inner.clone()).await;
     grant.http_client = Arc::new(http.clone());
-    grant.dpop = Arc::new(DPoP::builder().signer(original_key).build());
+    grant.dpop = Arc::new(Dpop::builder().signer(original_key).build());
 
     let output = grant
         .start(StartInput::scope(bon::vec!["api"]))
@@ -159,7 +159,7 @@ async fn rotated_key_at_complete_uses_original(#[case] retain_original: bool) {
         Vec::new()
     };
     grant.dpop = Arc::new(
-        DPoP::builder()
+        Dpop::builder()
             .signer(MultiKeySigner::new(replacement, additional))
             .build(),
     );
@@ -186,12 +186,11 @@ async fn rotated_key_at_complete_uses_original(#[case] retain_original: bool) {
 
     result.unwrap();
     assert_eq!(token_proofs.len(), 1);
-    let proof_validator =
-        huskarl_resource_server::validator::dpop_proof::DPoPProofValidator::builder()
-            .jws_verifier_platform(Arc::new(huskarl_crypto_native::NativeVerifierPlatform))
-            .build();
+    let proof_validator = huskarl_core::dpop::DpopProofValidator::builder()
+        .jws_verifier_platform(Arc::new(huskarl_crypto_native::NativeVerifierPlatform))
+        .build();
     let proof = proof_validator.validate(&token_proofs[0]).await.unwrap();
-    assert_eq!(proof.thumbprint.as_deref(), Some(original_jkt.as_str()));
+    assert_eq!(proof.thumbprint, original_jkt);
 }
 
 /// Serves one canned token-endpoint response.
@@ -743,7 +742,7 @@ async fn bound_key_exchange_proofs_and_id_token_type(
     };
     grant.http_client = Arc::new(http.clone());
     grant.send_oidc_nonce = Some(false);
-    grant.dpop = Arc::new(crate::core::dpop::DPoP::builder().signer(key).build());
+    grant.dpop = Arc::new(crate::core::dpop::Dpop::builder().signer(key).build());
     let scopes = if bound_key {
         bon::vec!["openid", "bound_key"]
     } else {
@@ -756,7 +755,7 @@ async fn bound_key_exchange_proofs_and_id_token_type(
         .select_asymmetric_signer()
         .await;
     grant.dpop = Arc::new(
-        crate::core::dpop::DPoP::builder()
+        crate::core::dpop::Dpop::builder()
             .signer(MultiKeySigner::new(replacement, vec![original]))
             .build(),
     );
@@ -796,14 +795,13 @@ async fn bound_key_exchange_proofs_and_id_token_type(
         );
     }
     let compact_proofs = std::mem::take(&mut *http.compact_proofs.lock().unwrap());
-    let proof_validator =
-        huskarl_resource_server::validator::dpop_proof::DPoPProofValidator::builder()
-            .clock(time.clone())
-            .jws_verifier_platform(Arc::new(huskarl_crypto_native::NativeVerifierPlatform))
-            .build();
+    let proof_validator = huskarl_core::dpop::DpopProofValidator::builder()
+        .clock(time.clone())
+        .jws_verifier_platform(Arc::new(huskarl_crypto_native::NativeVerifierPlatform))
+        .build();
     for compact in compact_proofs {
         let proof = proof_validator.validate(&compact).await.unwrap();
-        assert_eq!(proof.thumbprint.as_deref(), Some(original_jkt.as_str()));
+        assert_eq!(proof.thumbprint, original_jkt);
     }
     let proofs = http.proofs.lock().unwrap();
     assert_eq!(proofs.len(), 2);

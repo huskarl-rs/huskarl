@@ -7,18 +7,18 @@ generation, access-token binding, and nonce handling all follow from it.
 
 ## 1. Create the proof signer
 
-[`DPoP`](crate::core::dpop::DPoP) wraps an asymmetric signing key. Keep the
+[`DPoP`](crate::core::dpop::Dpop) wraps an asymmetric signing key. Keep the
 key available for as long as you use tokens bound to it. If a public client's
 refresh tokens, or refresh tokens from an OIDC key-binding flow, must survive a
 restart, load a stored key instead of generating a new one at startup. For
 tokens used only during the current process, generate a key as follows:
 
 ```rust
-use huskarl::core::dpop::DPoP;
+use huskarl::core::dpop::Dpop;
 use huskarl_crypto_native::asymmetric::signer::{GenerateAlgorithm, PrivateKey};
 
 # fn example() -> Result<(), Box<dyn std::error::Error>> {
-let dpop = DPoP::builder()
+let dpop = Dpop::builder()
     .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None)?)
     .build();
 # let _ = dpop;
@@ -36,7 +36,7 @@ each token request:
 
 ```rust
 # use huskarl::core::client_auth::NoAuth;
-# use huskarl::core::dpop::DPoP;
+# use huskarl::core::dpop::Dpop;
 # use huskarl::core::time::Clock;
 # use huskarl::core::http::HttpClient;
 # use huskarl::core::server_metadata::AuthorizationServerMetadata;
@@ -55,7 +55,7 @@ let grant = ClientCredentialsGrant::builder_from_metadata(&metadata)
     .http_client(http_client)
     .client_auth(NoAuth)
     .dpop(
-        DPoP::builder()
+        Dpop::builder()
             .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None)?)
             .build(),
     )
@@ -71,7 +71,7 @@ request once automatically — no handling required.
 
 Whether the issued token is actually DPoP-bound is the **server's**
 decision: [`AccessToken`](crate::token::AccessToken) distinguishes plain
-`Bearer` tokens from [`DPoP`](crate::token::AccessToken::DPoP) tokens, which
+`Bearer` tokens from [`DPoP`](crate::token::AccessToken::Dpop) tokens, which
 carry the confirmed key thumbprint (`jkt`). A server without DPoP support
 typically ignores the proof and issues a Bearer token — the rest of the
 pipeline handles either.
@@ -100,11 +100,11 @@ for the full flow:
 
 ```rust
 # use http::Method;
-# use huskarl::prelude::*; // brings the `AuthorizationServerDPoP` / `ResourceServerDPoP` methods into scope
-# use huskarl::core::dpop::DPoP;
+# use huskarl::prelude::*; // brings the `AuthorizationServerDpop` / `ResourceServerDpop` methods into scope
+# use huskarl::core::dpop::Dpop;
 # use huskarl::core::time::Clock;
-# use huskarl::token::DPoPAccessToken;
-# async fn example(dpop: DPoP, token: DPoPAccessToken, clock: &dyn Clock) -> Result<(), Box<dyn std::error::Error>> {
+# use huskarl::token::DpopAccessToken;
+# async fn example(dpop: Dpop, token: DpopAccessToken, clock: &dyn Clock) -> Result<(), Box<dyn std::error::Error>> {
 let uri: http::Uri = "https://api.example.com/v1/widgets".parse()?;
 let resource_dpop = dpop.to_resource_server_dpop();
 let proof = resource_dpop

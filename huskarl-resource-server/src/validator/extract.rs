@@ -15,7 +15,7 @@ pub enum TokenType {
     /// A Bearer token (`Authorization: Bearer <token>`), as defined in RFC 6750.
     Bearer,
     /// A DPoP-bound token (`Authorization: DPoP <token>`), as defined in RFC 9449.
-    DPoP,
+    Dpop,
 }
 
 /// Extracts the access token type and value from an HTTP header.
@@ -51,7 +51,7 @@ pub fn extract_token(
     let token_type = if token_type.eq_ignore_ascii_case("bearer") {
         TokenType::Bearer
     } else if token_type.eq_ignore_ascii_case("dpop") {
-        TokenType::DPoP
+        TokenType::Dpop
     } else {
         UnsupportedTokenTypeSnafu { token_type }.fail()?
     };
@@ -91,7 +91,7 @@ pub enum TokenExtractError {
     /// Currently `Bearer` and `DPoP` are supported.
     #[snafu(display(
         "unsupported access token scheme '{token_type}'; this resource server \
-         accepts Bearer and DPoP"
+         accepts Bearer and Dpop"
     ))]
     #[strum(message = "The authentication scheme is not supported")]
     UnsupportedTokenType {
@@ -113,7 +113,7 @@ impl ToRfc6750Error for TokenExtractError {
         match self {
             TokenExtractError::UnsupportedTokenType { token_type } => {
                 if token_type.eq_ignore_ascii_case("dpop") {
-                    Some(TokenType::DPoP)
+                    Some(TokenType::Dpop)
                 } else if token_type.eq_ignore_ascii_case("bearer") {
                     Some(TokenType::Bearer)
                 } else {
@@ -148,12 +148,12 @@ mod tests {
 
     #[rstest]
     #[case::bearer("Bearer mF_9.B5f-4.1JqM", TokenType::Bearer, "mF_9.B5f-4.1JqM")]
-    #[case::dpop("DPoP mF_9.B5f-4.1JqM", TokenType::DPoP, "mF_9.B5f-4.1JqM")]
+    #[case::dpop("DPoP mF_9.B5f-4.1JqM", TokenType::Dpop, "mF_9.B5f-4.1JqM")]
     // Scheme matching is case-insensitive (RFC 7235 §2.1).
     #[case::lower_bearer("bearer tok", TokenType::Bearer, "tok")]
     #[case::upper_bearer("BEARER tok", TokenType::Bearer, "tok")]
-    #[case::lower_dpop("dpop tok", TokenType::DPoP, "tok")]
-    #[case::upper_dpop("DPOP tok", TokenType::DPoP, "tok")]
+    #[case::lower_dpop("dpop tok", TokenType::Dpop, "tok")]
+    #[case::upper_dpop("DPOP tok", TokenType::Dpop, "tok")]
     // Leading/trailing whitespace and collapsed separators still leave exactly
     // two fields: the scheme and the token.
     #[case::whitespace("  Bearer   the-token  ", TokenType::Bearer, "the-token")]
@@ -190,7 +190,7 @@ mod tests {
     }
 
     /// Two credentials in one request must not resolve by header ordering —
-    /// the same rule `MultipleDPoPHeaders` enforces for the `DPoP` header.
+    /// the same rule `MultipleDpopHeaders` enforces for the `DPoP` header.
     #[test]
     fn duplicate_token_headers_are_rejected() {
         let mut headers = HeaderMap::new();

@@ -14,7 +14,7 @@ use crate::{
     core::{
         EndpointUrl, Error,
         client_auth::{AuthenticationContext, ClientAuthentication},
-        dpop::NoDPoP,
+        dpop::NoDpop,
         http::HttpClient,
         time::{Clock, PlatformClock},
     },
@@ -190,7 +190,7 @@ impl TokenRevocation {
             .auth_params(auth_params)
             .form(&form)
             .uri(effective_endpoint.as_uri())
-            .dpop(&NoDPoP)
+            .dpop(&NoDpop)
             .build()
             .execute_empty_response(http_client, self.clock.as_ref())
             .await

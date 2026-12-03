@@ -6,7 +6,7 @@ use crate::{
             KeyMatchStrength,
             verifier::{JwsVerifier, KeyMatch, VerifyError},
         },
-        dpop::NoDPoP,
+        dpop::NoDpop,
         http::HttpResponse,
         platform::MaybeSendBoxFuture,
         secrets::SecretString,
@@ -86,7 +86,7 @@ fn client() -> UserInfoClient {
             .parse::<EndpointUrl>()
             .unwrap(),
         mtls_userinfo_endpoint: None,
-        dpop: Arc::new(NoDPoP),
+        dpop: Arc::new(NoDpop),
         jwt_validator: None,
         require_signed_response: false,
     }

@@ -5,7 +5,7 @@ use huskarl::{
     authorizer::HttpAuthorizer,
     cache::{GrantTokenSource, InMemoryRefreshTokenStore, InMemoryTokenCache, NoSource},
     core::{
-        client_auth::NoAuth, dpop::DPoP, jwk::JwksSource,
+        client_auth::NoAuth, dpop::Dpop, jwk::JwksSource,
         server_metadata::AuthorizationServerMetadata,
     },
     grant::authorization_code::{AuthorizationCodeGrant, StartInput, StartOutput, bind_loopback},
@@ -51,7 +51,7 @@ pub async fn main() -> Result<(), snafu::Whatever> {
         // to the other one — the callback would then never arrive. Register
         // this exact URI with the authorization server.
         .redirect_uri("http://127.0.0.1:8080/login/callback")
-        .dpop(DPoP::builder().signer(dpop_key).build())
+        .dpop(Dpop::builder().signer(dpop_key).build())
         // ID-token verification is zero-config: the metadata's `jwks_uri` is
         // used to build a default `JwksSource` over `http_client`. Set
         // `jws_verifier_factory` only to customize (e.g. a KMS-backed verifier).

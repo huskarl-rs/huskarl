@@ -1,7 +1,7 @@
 use huskarl::{
     core::{
         client_auth::{Audience, ClientAuthentication, ClientSecret, JwtBearer},
-        dpop::NoDPoP,
+        dpop::NoDpop,
         jwk::{OctKey, SymmetricJwk},
         secrets::{ProvidedSecret, SecretString},
     },
@@ -159,7 +159,7 @@ where
                                 &options,
                                 (authentication.make)(authentication.secret.clone())
                                     .map_err(|e| e.to_string())?,
-                                NoDPoP,
+                                NoDpop,
                                 jar.clone(),
                             )
                             .await
@@ -225,7 +225,7 @@ where
                     .prepare_authorization_from_metadata(
                         &options,
                         auth,
-                        NoDPoP,
+                        NoDpop,
                         jar.clone(),
                         metadata,
                     )

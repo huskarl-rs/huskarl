@@ -12,7 +12,7 @@ use crate::{
     },
     core::{
         Error, OAuthErrorCode, RetryAdvice,
-        dpop::ResourceServerDPoP,
+        dpop::ResourceServerDpop,
         error::propagation::Classification,
         platform::{Duration, MaybeSendBoxFuture},
         time::{MonotonicInstant, Timer},
@@ -114,7 +114,7 @@ pub struct GrantTokenSource<G: OAuth2ExchangeGrant, S: RefreshTokenStore> {
     /// restarts — on startup the source refreshes it into a fresh access token.
     refresh_store: S,
     #[builder(skip = grant.dpop().to_resource_server_dpop())]
-    resource_server_dpop: Arc<dyn ResourceServerDPoP>,
+    resource_server_dpop: Arc<dyn ResourceServerDpop>,
     /// A token handed in via [`prime`](Self::prime), served once by the next
     /// [`token`](TokenSource::token) call.
     #[builder(skip)]
@@ -195,7 +195,7 @@ impl<G: OAuth2ExchangeGrant, S: RefreshTokenStore> TokenSource for GrantTokenSou
         self.grant.clock()
     }
 
-    fn resource_server_dpop(&self) -> &dyn ResourceServerDPoP {
+    fn resource_server_dpop(&self) -> &dyn ResourceServerDpop {
         self.resource_server_dpop.as_ref()
     }
 

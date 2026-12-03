@@ -476,7 +476,7 @@ mod tests {
             Some("The access token expired")
         );
         assert!(challenges[1].is_scheme("DPoP"));
-        assert_eq!(challenges[1].error(), Some(OAuthErrorCode::UseDPoPNonce));
+        assert_eq!(challenges[1].error(), Some(OAuthErrorCode::UseDpopNonce));
     }
 
     // Standard resource-server error codes should parse to typed variants.
@@ -486,8 +486,8 @@ mod tests {
             ("invalid_request", OAuthErrorCode::InvalidRequest),
             ("invalid_token", OAuthErrorCode::InvalidToken),
             ("insufficient_scope", OAuthErrorCode::InsufficientScope),
-            ("invalid_dpop_proof", OAuthErrorCode::InvalidDPoPProof),
-            ("use_dpop_nonce", OAuthErrorCode::UseDPoPNonce),
+            ("invalid_dpop_proof", OAuthErrorCode::InvalidDpopProof),
+            ("use_dpop_nonce", OAuthErrorCode::UseDpopNonce),
             (
                 "insufficient_user_authentication",
                 OAuthErrorCode::InsufficientUserAuthentication,
@@ -591,7 +591,7 @@ mod tests {
         let challenges = parse_challenges(&headers);
         assert_eq!(challenges.len(), 2);
         assert_eq!(challenges[0].error(), Some(OAuthErrorCode::InvalidToken));
-        assert_eq!(challenges[1].error(), Some(OAuthErrorCode::UseDPoPNonce));
+        assert_eq!(challenges[1].error(), Some(OAuthErrorCode::UseDpopNonce));
     }
 
     #[test]

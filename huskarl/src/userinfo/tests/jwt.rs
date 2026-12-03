@@ -72,7 +72,7 @@ fn jwt_client() -> UserInfoClient {
             .parse::<EndpointUrl>()
             .unwrap(),
         mtls_userinfo_endpoint: None,
-        dpop: Arc::new(NoDPoP),
+        dpop: Arc::new(NoDpop),
         jwt_validator: Some(validator),
         require_signed_response: false,
     }

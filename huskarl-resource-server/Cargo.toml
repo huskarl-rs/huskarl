@@ -35,7 +35,6 @@ huskarl-core = { version = "0.10.11", path = "../huskarl-core" }
 bon = { workspace = true }
 bytes = { version = "1", default-features = false }
 http = { version = "1" }
-fluent-uri = { version = "0.4.1", default-features = false, features = ["std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 snafu = { workspace = true }

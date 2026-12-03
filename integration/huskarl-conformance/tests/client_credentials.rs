@@ -6,7 +6,7 @@ use huskarl::{
     core::{
         EndpointUrl,
         client_auth::{Audience, JwtBearer},
-        dpop::DPoP,
+        dpop::Dpop,
         http::{HttpClient, Idempotency},
     },
     grant::{
@@ -158,7 +158,7 @@ async fn fapi2_client_credentials_private_key_jwt_dpop() {
                                 .audience(Audience::Issuer)
                                 .build(),
                         )
-                        .dpop(DPoP::builder().signer(dpop_key.clone()).build())
+                        .dpop(Dpop::builder().signer(dpop_key.clone()).build())
                         .build();
                     Ok::<_, ClientError>(grant)
                 }

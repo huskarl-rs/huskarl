@@ -47,6 +47,7 @@ metrics = { workspace = true, optional = true }
 base64 = { workspace = true }
 bon = { workspace = true }
 bytes = { version = "1", default-features = false }
+fluent-uri = { version = "0.4.1", default-features = false, features = ["std"] }
 form_urlencoded = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = { workspace = true }

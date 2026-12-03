@@ -28,7 +28,7 @@ async fn openid_bound_key_request_is_persisted(
     make_oidc_capable(&mut grant);
     if dpop_enabled {
         let key = PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap();
-        grant.dpop = Arc::new(crate::core::dpop::DPoP::builder().signer(key).build());
+        grant.dpop = Arc::new(crate::core::dpop::Dpop::builder().signer(key).build());
     }
     let output = grant
         .start(StartInput::scope(
@@ -198,7 +198,7 @@ async fn unbound_session_template_rejects_start() {
     let _err = grant
         .start(StartInput::scope(bon::vec!["api"]))
         .await
-        .expect_err("unbound SessionKeyedDPoP must not sign a PAR request");
+        .expect_err("unbound SessionKeyedDpop must not sign a PAR request");
 }
 
 #[tokio::test]
@@ -211,7 +211,7 @@ async fn par_retries_once_with_the_server_dpop_nonce() {
         .http_client(http.clone())
         .client_auth(NoAuth)
         .dpop(
-            crate::core::dpop::DPoP::builder()
+            crate::core::dpop::Dpop::builder()
                 .signer(PrivateKey::generate(GenerateAlgorithm::Es256, None).unwrap())
                 .build(),
         )

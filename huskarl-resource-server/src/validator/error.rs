@@ -9,7 +9,7 @@ use crate::{
     core::jwt::validator::JwtValidationError,
     error::{Challenge, ToRfc6750Error, TokenErrorCode, TokenValidationError},
     validator::{
-        binding::{DPoPBindingError, MtlsBindingError},
+        binding::{DpopBindingError, MtlsBindingError},
         extract::TokenExtractError,
         observe::ValidationOutcome,
     },
@@ -31,18 +31,18 @@ pub enum TokenBindingError {
     /// The `DPoP` header is required but missing from the request.
     #[snafu(display("the request has no DPoP header"))]
     #[strum(message = "The DPoP header is missing")]
-    MissingDPoPHeader,
+    MissingDpopHeader,
     /// The `DPoP` header is present but is not valid UTF-8.
     #[snafu(display("the DPoP header value is not valid UTF-8"))]
     #[strum(message = "The DPoP header value is invalid")]
-    DPoPHeaderNotString {
+    DpopHeaderNotString {
         /// The underlying string conversion error.
         source: ToStrError,
     },
     /// More than one `DPoP` header was present (RFC 9449 §4.3 requires exactly one).
     #[snafu(display("request has more than one DPoP header"))]
     #[strum(message = "The request has more than one DPoP header")]
-    MultipleDPoPHeaders,
+    MultipleDpopHeaders,
     /// The token has a `DPoP` key binding (`cnf.jkt`) but was presented as a Bearer token.
     ///
     /// Per RFC 9449 §7.1, DPoP-bound tokens MUST be presented using the `DPoP`
@@ -50,11 +50,11 @@ pub enum TokenBindingError {
     /// attacker who stole the token to use it without possessing the private key.
     #[snafu(display("token is DPoP-bound but was presented as Bearer"))]
     #[strum(message = "The access token is DPoP-bound")]
-    DPoPRequiredForBoundToken,
+    DpopRequiredForBoundToken,
     /// `DPoP` is required by this resource server but the token was presented as Bearer.
     #[snafu(display("DPoP-bound tokens are required"))]
     #[strum(message = "DPoP is required to access this resource")]
-    DPoPRequired,
+    DpopRequired,
     /// The token `cnf` claim contains a confirmation method that is not supported.
     /// Only `jkt` (`DPoP`) and `x5t#S256` (mTLS) are checked; `jwe` and `jku` are rejected
     /// rather than silently ignored, per RFC 7800's requirement that applications ensure
@@ -67,9 +67,9 @@ pub enum TokenBindingError {
     },
     /// The `DPoP` binding is invalid.
     #[snafu(display("checking the DPoP binding"))]
-    DPoPBinding {
+    DpopBinding {
         /// The underlying `DPoP` binding error.
-        source: DPoPBindingError,
+        source: DpopBindingError,
     },
     /// The mTLS binding is invalid.
     #[snafu(display("checking the mTLS binding"))]
@@ -82,12 +82,12 @@ pub enum TokenBindingError {
 impl ToRfc6750Error for TokenBindingError {
     fn attempted_scheme(&self) -> Option<TokenType> {
         match self {
-            Self::MissingDPoPHeader
-            | Self::DPoPHeaderNotString { .. }
-            | Self::MultipleDPoPHeaders
-            | Self::DPoPBinding { .. } => Some(TokenType::DPoP),
-            Self::DPoPRequiredForBoundToken
-            | Self::DPoPRequired
+            Self::MissingDpopHeader
+            | Self::DpopHeaderNotString { .. }
+            | Self::MultipleDpopHeaders
+            | Self::DpopBinding { .. } => Some(TokenType::Dpop),
+            Self::DpopRequiredForBoundToken
+            | Self::DpopRequired
             | Self::UnsupportedCnfMethod { .. }
             | Self::MtlsBinding { .. } => None,
         }
@@ -95,13 +95,13 @@ impl ToRfc6750Error for TokenBindingError {
 
     fn challenge(&self) -> Challenge {
         match self {
-            Self::DPoPBinding { source } => source.challenge(),
+            Self::DpopBinding { source } => source.challenge(),
             Self::MtlsBinding { source } => source.challenge(),
             other => {
                 let code = match other {
-                    Self::MissingDPoPHeader
-                    | Self::DPoPHeaderNotString { .. }
-                    | Self::MultipleDPoPHeaders => TokenErrorCode::InvalidRequest,
+                    Self::MissingDpopHeader
+                    | Self::DpopHeaderNotString { .. }
+                    | Self::MultipleDpopHeaders => TokenErrorCode::InvalidRequest,
                     _ => TokenErrorCode::InvalidToken,
                 };
                 let challenge = Challenge::new(TokenValidationError::Client(code));
@@ -172,7 +172,7 @@ impl ToRfc6750Error for ValidateHeadersError {
             // nonce checker down) is our failure, whichever check tripped it,
             // and a nonce challenge is routine churn, not a binding failure.
             TokenValidationError::Server { .. } => return ValidationOutcome::CallError,
-            TokenValidationError::Client(TokenErrorCode::UseDPoPNonce) => {
+            TokenValidationError::Client(TokenErrorCode::UseDpopNonce) => {
                 return ValidationOutcome::NonceRequired;
             }
             TokenValidationError::Client(_) => {}
@@ -192,15 +192,15 @@ impl ToRfc6750Error for ValidateHeadersError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::validator::binding::{DPoPBindingError, MtlsBindingError};
+    use crate::validator::binding::{DpopBindingError, MtlsBindingError};
 
     crate::forwarding_table! {
         /// Binding wrappers preserve every challenge attribute.
         token_binding_error_forwards {
             || MtlsBindingError::CertBoundTokenWithoutCert
                 => |source| TokenBindingError::MtlsBinding { source },
-            || DPoPBindingError::ThumbprintMismatch
-                => |source| TokenBindingError::DPoPBinding { source },
+            || DpopBindingError::ThumbprintMismatch
+                => |source| TokenBindingError::DpopBinding { source },
         }
     }
 
@@ -228,13 +228,13 @@ mod tests {
     fn a_wrapper_keeps_the_members_that_are_its_own() {
         let inner = JwtValidationError::UnsignedToken;
         let wrapped = ValidateHeadersError::InvalidJwt {
-            token_type: TokenType::DPoP,
+            token_type: TokenType::Dpop,
             source: JwtValidationError::UnsignedToken,
         };
 
         // The leaf has no idea how the token was presented; the wrapper does.
         assert_eq!(inner.attempted_scheme(), None);
-        assert_eq!(wrapped.attempted_scheme(), Some(TokenType::DPoP));
+        assert_eq!(wrapped.attempted_scheme(), Some(TokenType::Dpop));
 
         // And which stage failed is the wrapper's to report.
         let challenge = wrapped.challenge();

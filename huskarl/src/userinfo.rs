@@ -12,7 +12,7 @@ use crate::{
     core::{
         EndpointUrl, Error, OAuthError,
         crypto::verifier::{JwsVerifier, JwsVerifierFactory, JwsVerifierPlatform},
-        dpop::{NoDPoP, ResourceServerDPoP},
+        dpop::{NoDpop, ResourceServerDpop},
         http::{FailedResponse, HttpClient, Idempotency, TruncatedBody},
         jwk::JwksSource,
         jwt::{
@@ -41,7 +41,7 @@ pub struct UserInfoClient {
     mtls_userinfo_endpoint: Option<EndpointUrl>,
 
     /// The `DPoP` proof implementation for resource server requests.
-    dpop: Arc<dyn ResourceServerDPoP>,
+    dpop: Arc<dyn ResourceServerDpop>,
 
     /// Optional JWT validator for `application/jwt` `UserInfo` responses (OIDC Core §5.3.2).
     jwt_validator: Option<JwtValidator>,
@@ -152,12 +152,12 @@ impl UserInfoClient {
         mtls_userinfo_endpoint: Option<EndpointUrl>,
         /// The `DPoP` proof implementation for resource server requests.
         ///
-        /// Defaults to [`NoDPoP`] for plain bearer token flows.
+        /// Defaults to [`NoDpop`] for plain bearer token flows.
         #[builder(
-            with = |dpop: impl ResourceServerDPoP + 'static| Arc::new(dpop) as Arc<dyn ResourceServerDPoP>,
-            default = Arc::new(NoDPoP),
+            with = |dpop: impl ResourceServerDpop + 'static| Arc::new(dpop) as Arc<dyn ResourceServerDpop>,
+            default = Arc::new(NoDpop),
         )]
-        dpop: Arc<dyn ResourceServerDPoP>,
+        dpop: Arc<dyn ResourceServerDpop>,
         /// JWKS URI for `application/jwt` `UserInfo` response validation.
         ///
         /// Required by the default JWKS source. Custom factories may supply
@@ -380,7 +380,7 @@ impl UserInfoClient {
                     .context(GeneratingProofSnafu)?
             {
                 let mut proof_value =
-                    HeaderValue::from_str(proof.expose_secret()).context(DPoPHeaderSnafu)?;
+                    HeaderValue::from_str(proof.expose_secret()).context(DpopHeaderSnafu)?;
                 proof_value.set_sensitive(true);
                 headers.insert("DPoP", proof_value);
             }
@@ -570,7 +570,7 @@ pub(crate) enum UserInfoError {
     /// `DPoP` proof could not be set as an HTTP header.
     #[snafu(display("failed to set DPoP proof as HTTP header"))]
     #[classify(no)]
-    DPoPHeader {
+    DpopHeader {
         /// The underlying error.
         source: InvalidHeaderValue,
     },

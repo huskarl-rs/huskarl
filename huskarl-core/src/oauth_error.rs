@@ -103,9 +103,9 @@ pub enum OAuthErrorCode {
     // ---- RFC 9449 — DPoP ----
     /// The server requires a `DPoP` nonce; retry with the one it just issued
     /// (RFC 9449 §8).
-    UseDPoPNonce,
+    UseDpopNonce,
     /// The `DPoP` proof was rejected (RFC 9449 §5).
-    InvalidDPoPProof,
+    InvalidDpopProof,
 
     // ---- RFC 9396 §5 — rich authorization requests ----
     /// The `authorization_details` are invalid, unknown, or malformed.
@@ -222,8 +222,8 @@ pub(crate) const CODES: &[(OAuthErrorCode, &str)] = &[
     (OAuthErrorCode::ExpiredToken, "expired_token"),
     (OAuthErrorCode::InvalidTarget, "invalid_target"),
     (OAuthErrorCode::InvalidResource, "invalid_resource"),
-    (OAuthErrorCode::UseDPoPNonce, "use_dpop_nonce"),
-    (OAuthErrorCode::InvalidDPoPProof, "invalid_dpop_proof"),
+    (OAuthErrorCode::UseDpopNonce, "use_dpop_nonce"),
+    (OAuthErrorCode::InvalidDpopProof, "invalid_dpop_proof"),
     (
         OAuthErrorCode::InvalidAuthorizationDetails,
         "invalid_authorization_details",
@@ -598,9 +598,9 @@ mod tests {
     // Preserve the RFC's DPoP capitalization when deriving wire spellings.
     #[test]
     fn dpop_codes_use_their_rfc_spelling() {
-        assert_eq!(OAuthErrorCode::UseDPoPNonce.as_str(), "use_dpop_nonce");
+        assert_eq!(OAuthErrorCode::UseDpopNonce.as_str(), "use_dpop_nonce");
         assert_eq!(
-            OAuthErrorCode::InvalidDPoPProof.as_str(),
+            OAuthErrorCode::InvalidDpopProof.as_str(),
             "invalid_dpop_proof"
         );
     }
@@ -707,7 +707,7 @@ mod tests {
             OAuthErrorCode::InvalidGrant,
             OAuthErrorCode::InvalidClient,
             OAuthErrorCode::AccessDenied,
-            OAuthErrorCode::UseDPoPNonce,
+            OAuthErrorCode::UseDpopNonce,
             // `invalid_request` means the library built a malformed protocol
             // request; there is no caller-selected value to adjust.
             OAuthErrorCode::InvalidRequest,

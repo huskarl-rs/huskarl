@@ -281,7 +281,7 @@ mod tests {
         },
         validator::{
             ValidatedRequest,
-            binding::DPoPBindingError,
+            binding::DpopBindingError,
             error::{TokenBindingError, ValidateHeadersError},
             introspection::IntrospectionValidateError,
             multi_issuer::MultiIssuerError,
@@ -335,15 +335,15 @@ mod tests {
 
     fn binding_error() -> ValidateHeadersError {
         ValidateHeadersError::Binding {
-            token_type: crate::TokenType::DPoP,
-            source: TokenBindingError::MissingDPoPHeader,
+            token_type: crate::TokenType::Dpop,
+            source: TokenBindingError::MissingDpopHeader,
         }
     }
 
-    fn dpop_binding(source: DPoPBindingError) -> ValidateHeadersError {
+    fn dpop_binding(source: DpopBindingError) -> ValidateHeadersError {
         ValidateHeadersError::Binding {
-            token_type: crate::TokenType::DPoP,
-            source: TokenBindingError::DPoPBinding { source },
+            token_type: crate::TokenType::Dpop,
+            source: TokenBindingError::DpopBinding { source },
         }
     }
 
@@ -415,17 +415,17 @@ mod tests {
     )]
     // A nonce challenge is routine churn, not a binding failure.
     #[case::nonce_required(
-        dpop_binding(DPoPBindingError::NonceRequired { nonce: "n".into() }),
+        dpop_binding(DpopBindingError::NonceRequired { nonce: "n".into() }),
         ValidationOutcome::NonceRequired
     )]
     #[case::thumbprint_mismatch(
-        dpop_binding(DPoPBindingError::ThumbprintMismatch),
+        dpop_binding(DpopBindingError::ThumbprintMismatch),
         ValidationOutcome::BindingError
     )]
     // Wire-5xx rejections are our failure, not the client's, whichever
     // check tripped them.
     #[case::server_fault(
-        dpop_binding(DPoPBindingError::RequestUriNotAbsolute { uri: "/x".into() }),
+        dpop_binding(DpopBindingError::RequestUriNotAbsolute { uri: "/x".into() }),
         ValidationOutcome::CallError
     )]
     fn validate_headers_errors_classify(
