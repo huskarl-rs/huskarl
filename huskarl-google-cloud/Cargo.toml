@@ -40,7 +40,7 @@ futures-util = { version = "0.3", optional = true, default-features = false, fea
 # RPC. Both service clients re-export their `Error` from this crate.
 google-cloud-gax = { version = "1.6", optional = true, default-features = false }
 google-cloud-kms-v1 = { version = "1.4", optional = true, default-features = false }
-google-cloud-secretmanager-v1 = { version = "1.4", optional = true, default-features = false }
+google-cloud-secretmanager-v1 = { version = "2", optional = true, default-features = false }
 p256 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa", "pem"] }
 p384 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa", "pem"] }
 pem-rfc7468 = { version = "1", optional = true, default-features = false }
