@@ -235,8 +235,9 @@ pub struct IdTokenValidator {
     /// The clock leeway to use when validating the token.
     #[builder(default = Duration::from_secs(10))]
     clock_leeway: Duration,
-    /// If set, verifies the `acr` (authentication context class reference) claim matches this value.
-    required_acr: Option<String>,
+    /// If set, verifies that the `acr` (authentication context class reference)
+    /// claim matches one of these values. An empty list rejects all tokens.
+    required_acr: Option<Vec<String>>,
     /// If set, restricts accepted signature algorithms to this set.
     allowed_algorithms: Option<HashSet<String>>,
     /// Whether `openid bound_key` was requested with a `DPoP` key.
@@ -282,7 +283,7 @@ impl IdTokenValidator {
     /// the refreshed token must still be valid.
     ///
     /// All configured validation checks still apply, including `required_acr`
-    /// (the required authentication context), `max_age` (how long ago the user
+    /// (the required authentication contexts), `max_age` (how long ago the user
     /// signed in), and `max_token_age` (how recently this token was issued).
     ///
     /// The provider, user identifier, and intended recipients must match the
@@ -489,7 +490,7 @@ impl IdTokenValidator {
         if let Some(required_acr) = &self.required_acr {
             match validated_jwt.claims.acr.as_ref() {
                 Some(acr) => ensure!(
-                    acr == required_acr,
+                    required_acr.iter().any(|expected| expected == acr),
                     AcrMismatchSnafu {
                         expected: required_acr.clone(),
                         actual: acr.clone(),
@@ -546,14 +547,18 @@ pub enum IdTokenValidationError {
     /// `acr` claim missing but was required.
     #[snafu(display("the ID token has no 'acr' claim, which was required"))]
     AcrMissing,
-    /// `acr` claim does not match the required value. OIDC Core §3.1.3.7 step 12.
+    /// The `acr` claim does not match any of the required values. OIDC Core §3.1.3.7 step 12.
     #[snafu(display(
-        "the 'acr' claim is '{actual}', expected '{expected}' \
-         (OIDC Core 1.0 §3.1.3.7 step 12)"
+        "the 'acr' claim is '{actual}', {} (OIDC Core 1.0 §3.1.3.7 step 12)",
+        if expected.is_empty() {
+            "no values are allowed".to_string()
+        } else {
+            format!("expected one of [{}]", expected.join(", "))
+        }
     ))]
     AcrMismatch {
-        /// The expected authentication context class reference.
-        expected: String,
+        /// The required authentication context class reference values.
+        expected: Vec<String>,
         /// The actual authentication context class reference.
         actual: String,
     },
@@ -619,7 +624,7 @@ pub enum IdTokenOutcome {
     ///
     /// Label: `"acr_missing"`.
     AcrMissing,
-    /// The token's `acr` claim did not match the configured authentication context.
+    /// The token's `acr` claim did not match any of the required authentication contexts.
     ///
     /// Label: `"acr_mismatch"`.
     AcrMismatch,
@@ -979,7 +984,7 @@ mod tests {
     fn validator(
         verifier: Arc<dyn JwsVerifier>,
         max_age: Option<Duration>,
-        required_acr: Option<&str>,
+        required_acr: Option<&[&str]>,
     ) -> IdTokenValidator {
         IdTokenValidator::builder()
             .verifier(verifier)
@@ -987,7 +992,9 @@ mod tests {
             .issuer(ISS)
             .audience(AUD)
             .maybe_max_age(max_age)
-            .maybe_required_acr(required_acr.map(str::to_string))
+            .maybe_required_acr(
+                required_acr.map(|values| values.iter().map(|v| (*v).to_string()).collect()),
+            )
             .build()
     }
 
@@ -1569,13 +1576,27 @@ mod tests {
             .expect("a listed extra audience should validate");
     }
 
+    #[derive(Clone, Copy)]
+    enum ExpectedAcrResult {
+        Ok,
+        Missing,
+        Mismatch,
+    }
+
     /// `required_acr` against the token's asserted `acr` (OIDC Core §3.1.3.7 step 12).
     #[rstest]
-    #[case::missing(None, true)]
-    #[case::mismatch(Some("urn:loa:low"), true)]
-    #[case::matches(Some("urn:loa:high"), false)]
+    #[case::missing(Some(&["urn:loa:high", "urn:loa:medium"][..]), None, ExpectedAcrResult::Missing)]
+    #[case::mismatch(Some(&["urn:loa:high", "urn:loa:medium"][..]), Some("urn:loa:low"), ExpectedAcrResult::Mismatch)]
+    #[case::matches_first(Some(&["urn:loa:high", "urn:loa:medium"][..]), Some("urn:loa:high"), ExpectedAcrResult::Ok)]
+    #[case::matches_second(Some(&["urn:loa:high", "urn:loa:medium"][..]), Some("urn:loa:medium"), ExpectedAcrResult::Ok)]
+    #[case::empty_list_rejects_present(Some(&[][..]), Some("urn:loa:high"), ExpectedAcrResult::Mismatch)]
+    #[case::empty_list_rejects_missing(Some(&[][..]), None, ExpectedAcrResult::Missing)]
     #[tokio::test]
-    async fn required_acr_is_enforced(#[case] token_acr: Option<&str>, #[case] expect_err: bool) {
+    async fn required_acr_is_enforced(
+        #[case] required: Option<&[&str]>,
+        #[case] token_acr: Option<&str>,
+        #[case] expected_result: ExpectedAcrResult,
+    ) {
         let (signer, verifier) = signer_and_verifier().await;
         let token = mint_standard(
             &signer,
@@ -1585,10 +1606,27 @@ mod tests {
             },
         )
         .await;
-        let result = validator(verifier, None, Some("urn:loa:high"))
+        let result = validator(verifier, None, required)
             .validate(&token, None)
             .await;
-        assert_eq!(result.is_err(), expect_err, "got {result:?}");
+        match expected_result {
+            ExpectedAcrResult::Ok => {
+                result.expect("matching acr should validate");
+            }
+            ExpectedAcrResult::Missing => assert!(
+                matches!(result, Err(IdTokenValidationError::AcrMissing)),
+                "got {result:?}"
+            ),
+            ExpectedAcrResult::Mismatch => assert!(
+                matches!(
+                    result,
+                    Err(IdTokenValidationError::AcrMismatch { ref expected, ref actual })
+                        if expected == &required.unwrap().iter().map(|s| (*s).to_string()).collect::<Vec<_>>()
+                            && actual == token_acr.unwrap()
+                ),
+                "got {result:?}"
+            ),
+        }
     }
 
     #[test]
