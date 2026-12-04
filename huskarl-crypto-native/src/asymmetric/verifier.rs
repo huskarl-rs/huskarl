@@ -10,7 +10,7 @@ use huskarl_core::{
     Error,
     crypto::{
         KeyMatchStrength,
-        verifier::{JwsVerifier, KeyMatch, VerifyError},
+        verifier::{CreateVerifierError, JwsVerifier, KeyMatch, VerifyError},
     },
     jwk::{self, KeyOperation, KeyUse},
     platform::MaybeSendBoxFuture,
@@ -102,6 +102,26 @@ pub(crate) enum VerifierKeyError {
     #[snafu(display("JWK key_ops does not include verify"))]
     #[classify(no)]
     KeyOpsMissingVerify,
+}
+
+impl From<VerifierKeyError> for CreateVerifierError {
+    fn from(err: VerifierKeyError) -> Self {
+        match err {
+            VerifierKeyError::UnsupportedKey { .. }
+            | VerifierKeyError::KeyUseNotSig { .. }
+            | VerifierKeyError::KeyOpsMissingVerify
+            | VerifierKeyError::RsaModulusTooSmall { .. } => CreateVerifierError::UnsupportedKey {
+                source: Error::from(err),
+            },
+            VerifierKeyError::InvalidRsaPublicKey { .. }
+            | VerifierKeyError::InvalidEcPoint { .. }
+            | VerifierKeyError::Ed25519WrongLength { .. }
+            | VerifierKeyError::InvalidEd25519PublicKey { .. }
+            | VerifierKeyError::MlDsaWrongLength { .. } => CreateVerifierError::InvalidKey {
+                source: Error::from(err),
+            },
+        }
+    }
 }
 
 /// A signature that will not decode as the algorithm it was verified against.
@@ -318,11 +338,15 @@ impl AsymmetricPublicKey {
     ///     .expect("a freshly generated public JWK is verifiable");
     /// # Ok::<(), huskarl_core::error::Error>(())
     /// ```
+    pub fn from_jwk(key: jwk::PublicJwk) -> Result<Self, Error> {
+        Self::from_jwk_typed(key).map_err(Error::from)
+    }
+
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(name = "huskarl.native.key.import", level = "trace", skip_all)
     )]
-    pub fn from_jwk(mut key: jwk::PublicJwk) -> Result<Self, Error> {
+    pub(crate) fn from_jwk_typed(mut key: jwk::PublicJwk) -> Result<Self, VerifierKeyError> {
         let alg = key.algorithm().map(str::to_owned);
         let kid = key.kid.take();
 
@@ -330,14 +354,14 @@ impl AsymmetricPublicKey {
             && key_use != KeyUse::Sign
         {
             crate::diagnostics::failure("invalid_key_use");
-            return Err(KeyUseNotSigSnafu { key_use }.build().into());
+            return Err(KeyUseNotSigSnafu { key_use }.build());
         }
 
         if let Some(key_ops) = &key.key_operations
             && !key_ops.contains(&KeyOperation::Verify)
         {
             crate::diagnostics::failure("missing_verify_permission");
-            return Err(VerifierKeyError::KeyOpsMissingVerify.into());
+            return Err(VerifierKeyError::KeyOpsMissingVerify);
         }
 
         #[cfg(feature = "tracing")]

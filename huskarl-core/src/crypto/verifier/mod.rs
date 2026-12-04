@@ -15,6 +15,8 @@ pub use error::{CreateVerifierError, VerifyError};
 #[cfg(feature = "metrics")]
 pub use metrics_verifier::MetricsJwsVerifier;
 pub use multi::MultiKeyVerifier;
+#[cfg(test)]
+pub(crate) use multi::MultiVerifierError;
 pub use refreshable::RefreshableVerifier;
 pub use retrying::RetryingVerifier;
 pub use scheduled::ScheduledRefreshVerifier;

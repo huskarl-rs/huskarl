@@ -53,8 +53,11 @@ factory is named; each crate's setup guide shows the call in context.
 
 Choose `ttl` to control how soon requests trigger a scheduled refresh. It is
 not a maximum key age: rate limits, failed fetches, and concurrent refreshes
-can leave older keys in use. See [refresh policy](crate::_docs::explanation::crypto_strategies)
-for the availability and key-retirement trade-off.
+can leave older keys in use. If a refresh cannot load any usable keys (such as
+an empty JWKS or one containing only unsupported or invalid keys), the refresh
+fails and the previous keys are kept. See
+[refresh policy](crate::_docs::explanation::crypto_strategies) for the
+availability and key-retirement trade-off.
 
 ## Selecting a different stack
 

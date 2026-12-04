@@ -47,25 +47,29 @@ impl AsymmetricPublicKey {
     /// unsupported, the key material cannot be imported, or — for RSA — the
     /// modulus is outside the 2048–8192 bit range (RFC 7518 §3.3 sets the
     /// 2048-bit minimum), or if `WebCrypto` itself is unavailable.
+    pub async fn from_jwk(key: jwk::PublicJwk) -> Result<Self, Error> {
+        Self::from_jwk_typed(key).await.map_err(Error::from)
+    }
+
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(name = "huskarl.webcrypto.key.import", level = "trace", skip_all)
     )]
-    pub async fn from_jwk(key: jwk::PublicJwk) -> Result<Self, Error> {
+    pub(crate) async fn from_jwk_typed(key: jwk::PublicJwk) -> Result<Self, VerifierKeyError> {
         let kid = key.kid.clone();
 
         if let Some(key_use) = key.key_use
             && key_use != KeyUse::Sign
         {
             crate::diagnostics::failure("invalid_key_use");
-            return Err(KeyUseNotSigSnafu { key_use }.build().into());
+            return Err(KeyUseNotSigSnafu { key_use }.build());
         }
 
         if let Some(key_ops) = &key.key_operations
             && !key_ops.contains(&KeyOperation::Verify)
         {
             crate::diagnostics::failure("missing_verify_permission");
-            return Err(VerifierKeyError::KeyOpsMissingVerify.into());
+            return Err(VerifierKeyError::KeyOpsMissingVerify);
         }
 
         #[cfg(feature = "tracing")]
@@ -155,11 +159,11 @@ fn unsupported_key(key: &jwk::PublicKey, alg: Option<&str>) -> VerifierKeyError 
 const MIN_RSA_BITS: u32 = 2048;
 const MAX_RSA_BITS: u32 = 8192;
 
-fn check_rsa_modulus(rsa_key: &jwk::RsaPublicKey) -> Result<(), Error> {
+fn check_rsa_modulus(rsa_key: &jwk::RsaPublicKey) -> Result<(), VerifierKeyError> {
     let bits = rsa_modulus_bits(&rsa_key.n);
     if !(MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits) {
         crate::diagnostics::failure("rsa_modulus_out_of_range");
-        return Err(RsaModulusOutOfRangeSnafu { bits }.build().into());
+        return Err(RsaModulusOutOfRangeSnafu { bits }.build());
     }
     Ok(())
 }
@@ -215,12 +219,41 @@ pub(crate) enum VerifierKeyError {
     },
 }
 
+impl From<VerifierKeyError> for huskarl_core::crypto::verifier::CreateVerifierError {
+    fn from(err: VerifierKeyError) -> Self {
+        use huskarl_core::crypto::verifier::CreateVerifierError;
+
+        match err {
+            VerifierKeyError::UnsupportedKey { .. }
+            | VerifierKeyError::KeyUseNotSig { .. }
+            | VerifierKeyError::KeyOpsMissingVerify
+            | VerifierKeyError::RsaModulusOutOfRange { .. } => {
+                CreateVerifierError::UnsupportedKey {
+                    source: Error::from(err),
+                }
+            }
+            VerifierKeyError::ImportFailed {
+                source: ref import_err,
+                ..
+            } if import_err.is_not_supported() => CreateVerifierError::UnsupportedKey {
+                source: Error::from(err),
+            },
+            VerifierKeyError::ImportFailed { .. } => CreateVerifierError::InvalidKey {
+                source: Error::from(err),
+            },
+            VerifierKeyError::WebCryptoUnavailable { .. } => CreateVerifierError::Other {
+                source: Error::from(err),
+            },
+        }
+    }
+}
+
 async fn create_rsa_key(
     crypto: &Crypto,
     alg_name: &str,
     hash: &str,
     jwk_key: &jwk::PublicJwk,
-) -> Result<CryptoKey, Error> {
+) -> Result<CryptoKey, VerifierKeyError> {
     import_key(
         &crypto.subtle(),
         jwk_key,
@@ -234,14 +267,13 @@ async fn create_rsa_key(
     .with_context(|_| ImportFailedSnafu {
         key_description: format!("{alg_name}/{hash}"),
     })
-    .map_err(Error::from)
 }
 
 async fn create_ec_key(
     crypto: &Crypto,
     named_curve: &str,
     jwk_key: &jwk::PublicJwk,
-) -> Result<CryptoKey, Error> {
+) -> Result<CryptoKey, VerifierKeyError> {
     import_key(
         &crypto.subtle(),
         jwk_key,
@@ -255,7 +287,6 @@ async fn create_ec_key(
     .with_context(|_| ImportFailedSnafu {
         key_description: named_curve.to_string(),
     })
-    .map_err(Error::from)
 }
 
 /// Union of [`Key::supported_algorithms`] across all variants.
@@ -279,7 +310,7 @@ impl Key {
         }
     }
 
-    async fn new(jwk: jwk::PublicJwk) -> Result<Key, Error> {
+    async fn new(jwk: jwk::PublicJwk) -> Result<Key, VerifierKeyError> {
         let crypto = get_crypto()
             .inspect_err(|_| crate::diagnostics::failure("crypto_unavailable"))
             .context(WebCryptoUnavailableSnafu)?;
@@ -307,7 +338,7 @@ impl Key {
                     Some("PS384") => Some(("RSA-PSS", "SHA-384", Key::Ps384)),
                     Some("PS512") => Some(("RSA-PSS", "SHA-512", Key::Ps512)),
                     Some(alg) => {
-                        return Err(unsupported_key(jwk.key(), Some(alg)).into());
+                        return Err(unsupported_key(jwk.key(), Some(alg)));
                     }
                 };
                 check_rsa_modulus(rsa_key)?;
@@ -346,7 +377,7 @@ impl Key {
                     })?,
                 ))
             }
-            key => Err(unsupported_key(key, jwk.algorithm()).into()),
+            key => Err(unsupported_key(key, jwk.algorithm())),
         }
     }
 

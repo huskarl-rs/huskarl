@@ -51,6 +51,19 @@ pub enum ImportKeyError {
     },
 }
 
+impl ImportKeyError {
+    /// Returns `true` if `SubtleCrypto` rejected the import with `NotSupportedError`,
+    /// such as for an algorithm or curve the current runtime does not support.
+    pub(crate) fn is_not_supported(&self) -> bool {
+        match self {
+            Self::Import { source } | Self::Await { source } => {
+                source.name().as_deref() == Some("NotSupportedError")
+            }
+            Self::Serialize { .. } => false,
+        }
+    }
+}
+
 pub async fn import_key(
     crypto: &SubtleCrypto,
     key_data: &jwk::PublicJwk,

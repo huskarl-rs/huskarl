@@ -22,6 +22,8 @@ use crate::{
 /// [`ScheduledRefreshVerifier`] and a [`RetryingVerifier`] — keys are fetched from the JWKS
 /// endpoint when the factory builds a verifier, then refreshed on use after `ttl`,
 /// and a single retry is attempted when a key lookup misses after a successful refresh.
+/// If a refresh fails or returns a JWKS with no usable verification keys, the
+/// previous keys are kept.
 ///
 /// If you need to tune beyond the TTL (failure backoff, refresh rate limiting) or
 /// mix a JWKS source with KMS or enclave keys, compose the lower-level types
@@ -172,6 +174,7 @@ impl JwsVerifierFactory for JwksSource {
                             clock.as_ref(),
                         )
                         .await?;
+                        let raw_key_count = jwks.keys.len();
                         let public_jwks: PublicJwks = jwks.into();
 
                         if public_jwks.keys.len() > max_keys {
@@ -182,7 +185,14 @@ impl JwsVerifierFactory for JwksSource {
                             .into());
                         }
 
-                        MultiKeyVerifier::from_jwks(&public_jwks, platform.as_ref()).await
+                        let dropped_unsupported =
+                            raw_key_count.saturating_sub(public_jwks.keys.len());
+                        MultiKeyVerifier::from_jwks_with_dropped(
+                            &public_jwks,
+                            platform.as_ref(),
+                            dropped_unsupported,
+                        )
+                        .await
                     })
                 })
                 .build()
@@ -247,8 +257,7 @@ mod tests {
         }
     }
 
-    /// Supports no keys, so the build reaches the key-count guard without
-    /// needing real key material or crypto.
+    /// Supports no keys.
     #[derive(Debug)]
     struct UnsupportedPlatform;
 
@@ -260,7 +269,7 @@ mod tests {
         {
             Box::pin(async {
                 Err(CreateVerifierError::UnsupportedKey {
-                    source: Error::from(crate::jwk::JwkError::NoSupportedKeys),
+                    source: Error::new(crate::error::RetryAdvice::No, "unsupported key"),
                 })
             })
         }
@@ -276,6 +285,12 @@ mod tests {
         format!(r#"{{"keys":[{keys}]}}"#)
     }
 
+    fn jwks_with_kid(kid: &str) -> String {
+        format!(
+            r#"{{"keys":[{{"kty":"EC","crv":"P-256","kid":"{kid}","x":"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4","y":"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}}]}}"#
+        )
+    }
+
     async fn build_source(n_keys: usize, max_keys: usize) -> Result<Arc<dyn JwsVerifier>, Error> {
         let source = JwksSource::builder()
             .http_client(FakeJwksClient {
@@ -287,9 +302,7 @@ mod tests {
             .startup(JwksStartup::FailFast)
             .build();
         let uri = EndpointUrl::try_from("https://as.example.com/jwks").unwrap();
-        source
-            .build(Some(&uri), Arc::new(UnsupportedPlatform))
-            .await
+        source.build(Some(&uri), Arc::new(TestPlatform)).await
     }
 
     #[tokio::test]
@@ -305,12 +318,103 @@ mod tests {
         let error = build_source(limit + 1, limit).await.unwrap_err();
         assert_eq!(error.retry_advice(), crate::error::RetryAdvice::No);
     }
+
+    #[tokio::test]
+    async fn empty_jwks_fails_fast_at_startup() {
+        let error = build_source(0, 100).await.unwrap_err();
+        assert!(matches!(
+            error
+                .cause()
+                .downcast_ref::<crate::crypto::verifier::MultiVerifierError>(),
+            Some(crate::crypto::verifier::MultiVerifierError::EmptyJwks)
+        ));
+    }
+
+    #[tokio::test]
+    async fn unsupported_only_jwks_fails_fast_at_startup() {
+        let source = JwksSource::builder()
+            .http_client(FakeJwksClient {
+                body: jwks_with_keys(2),
+            })
+            .startup(JwksStartup::FailFast)
+            .build();
+        let uri = EndpointUrl::try_from("https://as.example.com/jwks").unwrap();
+        let error = source
+            .build(Some(&uri), Arc::new(UnsupportedPlatform))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error
+                .cause()
+                .downcast_ref::<crate::crypto::verifier::MultiVerifierError>(),
+            Some(
+                crate::crypto::verifier::MultiVerifierError::NoSupportedKeys {
+                    unsupported: 2,
+                    invalid: 0,
+                }
+            )
+        ));
+    }
+
+    #[tokio::test]
+    async fn symmetric_only_jwks_reports_no_supported_keys_not_empty() {
+        let source = JwksSource::builder()
+            .http_client(FakeJwksClient {
+                body: r#"{"keys":[{"kty":"oct","k":"GawgguFyGrWKav7AX4VKUg"}]}"#.to_string(),
+            })
+            .startup(JwksStartup::FailFast)
+            .build();
+        let uri = EndpointUrl::try_from("https://as.example.com/jwks").unwrap();
+        let error = source
+            .build(Some(&uri), Arc::new(TestPlatform))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error
+                .cause()
+                .downcast_ref::<crate::crypto::verifier::MultiVerifierError>(),
+            Some(
+                crate::crypto::verifier::MultiVerifierError::NoSupportedKeys {
+                    unsupported: 1,
+                    invalid: 0,
+                }
+            )
+        ));
+    }
+
+    #[tokio::test]
+    async fn partially_dropped_jwks_includes_conversion_drops_in_no_supported_keys_count() {
+        let body = r#"{"keys":[{"kty":"oct","k":"GawgguFyGrWKav7AX4VKUg"},{"kty":"EC","crv":"P-256","x":"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4","y":"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}]}"#.to_string();
+        let source = JwksSource::builder()
+            .http_client(FakeJwksClient { body })
+            .startup(JwksStartup::FailFast)
+            .build();
+        let uri = EndpointUrl::try_from("https://as.example.com/jwks").unwrap();
+        let error = source
+            .build(Some(&uri), Arc::new(UnsupportedPlatform))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error
+                .cause()
+                .downcast_ref::<crate::crypto::verifier::MultiVerifierError>(),
+            Some(
+                crate::crypto::verifier::MultiVerifierError::NoSupportedKeys {
+                    unsupported: 2,
+                    invalid: 0,
+                }
+            )
+        ));
+    }
+
     #[derive(Debug)]
-    struct AcceptVerifier;
+    struct AcceptVerifier {
+        kid: Option<String>,
+    }
 
     impl JwsVerifier for AcceptVerifier {
         fn key_match(&self, key: &KeyMatch<'_>) -> Option<KeyMatchStrength> {
-            key.strength_for(&["ES256"], None)
+            key.strength_for(&["ES256"], self.kid.as_deref())
         }
         fn verify<'a>(
             &'a self,
@@ -328,10 +432,12 @@ mod tests {
     impl JwsVerifierPlatform for TestPlatform {
         fn create_verifier_from_jwk(
             &self,
-            _: PublicJwk,
+            jwk: PublicJwk,
         ) -> MaybeSendBoxFuture<'static, Result<Arc<dyn JwsVerifier>, CreateVerifierError>>
         {
-            Box::pin(async { Ok(Arc::new(AcceptVerifier) as Arc<dyn JwsVerifier>) })
+            Box::pin(async move {
+                Ok(Arc::new(AcceptVerifier { kid: jwk.kid }) as Arc<dyn JwsVerifier>)
+            })
         }
         fn supported_signature_algorithms(&self) -> &[&str] {
             &["ES256"]
@@ -344,15 +450,15 @@ mod tests {
     }
 
     impl SequenceClient {
-        fn new(responses: impl IntoIterator<Item = (StatusCode, usize)>) -> Arc<Self> {
+        fn new(responses: impl IntoIterator<Item = (StatusCode, String)>) -> Arc<Self> {
             Arc::new(Self {
                 responses: Mutex::new(
                     responses
                         .into_iter()
-                        .map(|(status, keys)| HttpResponse {
+                        .map(|(status, body)| HttpResponse {
                             status,
                             headers: HeaderMap::new(),
-                            body: Bytes::from(jwks_with_keys(keys)),
+                            body: Bytes::from(body),
                         })
                         .collect(),
                 ),
@@ -402,34 +508,41 @@ mod tests {
             .unwrap()
     }
 
-    async fn verify(verifier: &dyn JwsVerifier) -> Result<(), VerifyError> {
+    async fn verify_kid(verifier: &dyn JwsVerifier, kid: Option<&str>) -> Result<(), VerifyError> {
         verifier
             .verify(
                 b"input",
                 b"signature",
-                &KeyMatch::builder().alg("ES256").build(),
+                &KeyMatch::builder().alg("ES256").maybe_kid(kid).build(),
             )
             .await
+    }
+
+    async fn verify(verifier: &dyn JwsVerifier) -> Result<(), VerifyError> {
+        verify_kid(verifier, None).await
     }
 
     #[tokio::test]
     async fn ttl_uses_monotonic_time_and_reloads_removed_keys() {
         let time = ManualTime::new(jiff::Timestamp::UNIX_EPOCH);
-        let client = SequenceClient::new([(StatusCode::OK, 1), (StatusCode::OK, 0)]);
+        let client = SequenceClient::new([
+            (StatusCode::OK, jwks_with_kid("k1")),
+            (StatusCode::OK, jwks_with_kid("k2")),
+        ]);
         let verifier = timed_source(client.clone(), &time, JwksStartup::FailFast).await;
-        verify(verifier.as_ref()).await.unwrap();
+        verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
         crate::time::test_support::assert_wall_jumps_ignored(&time, async || {
-            verify(verifier.as_ref()).await.unwrap();
+            verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
             assert_eq!(client.calls(), 1);
         })
         .await;
         time.advance_monotonic(Duration::from_hours(1) - Duration::from_nanos(1))
             .unwrap();
-        verify(verifier.as_ref()).await.unwrap();
+        verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
         assert_eq!(client.calls(), 1);
         time.advance_monotonic(Duration::from_nanos(1)).unwrap();
         assert!(matches!(
-            verify(verifier.as_ref()).await,
+            verify_kid(verifier.as_ref(), Some("k1")).await,
             Err(VerifyError::NoMatchingKey)
         ));
         assert_eq!(client.calls(), 2);
@@ -439,39 +552,70 @@ mod tests {
     async fn failed_warm_refresh_retains_keys_and_waits_for_monotonic_retry_gate() {
         let time = ManualTime::new(jiff::Timestamp::UNIX_EPOCH);
         let client = SequenceClient::new([
-            (StatusCode::OK, 1),
-            (StatusCode::SERVICE_UNAVAILABLE, 0),
-            (StatusCode::OK, 0),
+            (StatusCode::OK, jwks_with_kid("k1")),
+            (StatusCode::SERVICE_UNAVAILABLE, jwks_with_keys(0)),
+            (StatusCode::OK, jwks_with_kid("k2")),
         ]);
         let verifier = timed_source(client.clone(), &time, JwksStartup::FailFast).await;
         time.advance_monotonic(Duration::from_hours(1)).unwrap();
-        verify(verifier.as_ref()).await.unwrap();
+        verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
         assert_eq!(client.calls(), 2);
         crate::time::test_support::assert_wall_jumps_ignored(&time, async || {
-            verify(verifier.as_ref()).await.unwrap();
+            verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
             assert_eq!(client.calls(), 2);
         })
         .await;
         // The default 60-second rate limit outlasts the 30-second failure backoff.
         time.advance_monotonic(Duration::from_secs(60) - Duration::from_nanos(1))
             .unwrap();
-        verify(verifier.as_ref()).await.unwrap();
+        verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
         assert_eq!(client.calls(), 2);
         time.advance_monotonic(Duration::from_nanos(1)).unwrap();
         assert!(matches!(
-            verify(verifier.as_ref()).await,
+            verify_kid(verifier.as_ref(), Some("k1")).await,
             Err(VerifyError::NoMatchingKey)
         ));
         assert_eq!(client.calls(), 3);
     }
 
     #[tokio::test]
+    async fn empty_jwks_on_warm_refresh_retains_previous_keys() {
+        let time = ManualTime::new(jiff::Timestamp::UNIX_EPOCH);
+        let client = SequenceClient::new([
+            (StatusCode::OK, jwks_with_kid("k1")),
+            (StatusCode::OK, jwks_with_keys(0)),
+        ]);
+        let verifier = timed_source(client.clone(), &time, JwksStartup::FailFast).await;
+        time.advance_monotonic(Duration::from_hours(1)).unwrap();
+        // Refresh returns an empty JWKS, which fails and retains k1.
+        verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
+        assert_eq!(client.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn empty_jwks_on_seed_empty_stays_cold_and_returns_keys_unavailable() {
+        let time = ManualTime::new(jiff::Timestamp::UNIX_EPOCH);
+        let client = SequenceClient::new([
+            (StatusCode::OK, jwks_with_keys(0)),
+            (StatusCode::OK, jwks_with_kid("k1")),
+        ]);
+        let verifier = timed_source(client.clone(), &time, JwksStartup::SeedEmpty).await;
+        assert!(matches!(
+            verify_kid(verifier.as_ref(), Some("k1")).await,
+            Err(VerifyError::KeysUnavailable)
+        ));
+        time.advance_monotonic(Duration::from_millis(250)).unwrap();
+        verify_kid(verifier.as_ref(), Some("k1")).await.unwrap();
+        assert_eq!(client.calls(), 2);
+    }
+
+    #[tokio::test]
     async fn cold_backoff_uses_monotonic_time_and_recovers() {
         let time = ManualTime::new(jiff::Timestamp::UNIX_EPOCH);
         let client = SequenceClient::new([
-            (StatusCode::SERVICE_UNAVAILABLE, 0),
-            (StatusCode::SERVICE_UNAVAILABLE, 0),
-            (StatusCode::OK, 1),
+            (StatusCode::SERVICE_UNAVAILABLE, jwks_with_keys(0)),
+            (StatusCode::SERVICE_UNAVAILABLE, jwks_with_keys(0)),
+            (StatusCode::OK, jwks_with_keys(1)),
         ]);
         let verifier = timed_source(client.clone(), &time, JwksStartup::SeedEmpty).await;
         for (attempt, delay) in [
