@@ -45,6 +45,14 @@ pub trait TestProvider: Send + Sync {
         None
     }
 
+    /// Fixed client-credentials audience, or `None` to use the suite default.
+    ///
+    /// `features` lets a static-client provider return a distinct audience per
+    /// variant when each variant maps to its own client ID.
+    fn client_credentials_audience(&self, _features: Features) -> Option<String> {
+        None
+    }
+
     async fn provision_client(&self, spec: ClientSpec) -> Result<ProvisionedClient, Error>;
 
     /// Tear down server-side state. Awaited by the runner; not a `Drop` impl so

@@ -102,3 +102,163 @@ entries:
       default: true
     attrs:
       flow_device_code: !KeyOf device-flow
+  # Local test ML-DSA-65 certificate and private key (valid 2026 to 2036).
+  - model: authentik_crypto.certificatekeypair
+    id: mldsa-signing-key
+    identifiers:
+      name: huskarl ML-DSA-65 Signing Certificate
+    attrs:
+      certificate_data: |
+        -----BEGIN CERTIFICATE-----
+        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
+        mfYAAAAAAAAAAAAAAAsTGiIoLA==
+        -----END CERTIFICATE-----
+      key_data: |
+        -----BEGIN PRIVATE KEY-----
+        MDQCAQAwCwYJYIZIAWUDBAMSBCKAIGGO+E/PywClhLebpm7FQR/yBPWiNPVdbtkF
+        D4jp2zvg
+        -----END PRIVATE KEY-----
+  - model: authentik_providers_oauth2.oauth2provider
+    id: mldsa-provider
+    identifiers:
+      name: huskarl-mldsa
+    attrs:
+      authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      client_type: confidential
+      client_id: huskarl-mldsa
+      client_secret: huskarl-mldsa-secret
+      grant_types:
+        - client_credentials
+        - authorization_code
+        - refresh_token
+      redirect_uris:
+        - matching_mode: strict
+          url: http://127.0.0.1:9003/callback
+        - matching_mode: strict
+          url: http://127.0.0.1:9004/callback
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-bound_key]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
+      signing_key: !KeyOf mldsa-signing-key
+      issuer_mode: per_provider
+  - model: authentik_core.application
+    identifiers:
+      slug: huskarl-mldsa
+    attrs:
+      name: Huskarl ML-DSA tests
+      provider: !KeyOf mldsa-provider

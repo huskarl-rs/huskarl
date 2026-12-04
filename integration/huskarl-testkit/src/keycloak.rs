@@ -32,7 +32,8 @@ impl KeycloakProvider {
         .union(Features::MTLS)
         .union(Features::PAR)
         .union(Features::JAR)
-        .union(Features::PRIVATE_KEY_JWT);
+        .union(Features::PRIVATE_KEY_JWT)
+        .union(Features::TOKEN_EXCHANGE);
 
     /// Provider on a fresh realm of the local integration Keycloak.
     pub async fn local() -> Result<Self, Error> {
@@ -388,6 +389,13 @@ impl ClientRepresentation {
             );
         }
 
+        if f.contains(Features::TOKEN_EXCHANGE) {
+            attributes.insert(
+                "standard.token.exchange.enabled".to_owned(),
+                "true".to_owned(),
+            );
+        }
+
         // Register the client's public key (JAR request objects and
         // private_key_jwt assertions both verify against it).
         if let Some(jwk) = &spec.signing_jwk {
@@ -409,8 +417,9 @@ impl ClientRepresentation {
             "client-secret"
         };
 
-        let protocol_mappers = if let Some(aud) = &spec.audience {
-            vec![ProtocolMapperRepresentation {
+        let mut protocol_mappers = Vec::new();
+        if let Some(aud) = &spec.audience {
+            protocol_mappers.push(ProtocolMapperRepresentation {
                 name: "audience".to_owned(),
                 protocol: "openid-connect",
                 protocol_mapper: "oidc-audience-mapper",
@@ -420,10 +429,22 @@ impl ClientRepresentation {
                     ("access.token.claim".to_owned(), "true".to_owned()),
                 ]
                 .into(),
-            }]
-        } else {
-            vec![]
-        };
+            });
+        }
+        // Keycloak 26.8+ requires the introspecting client's ID to be in `aud`.
+        if f.contains(Features::INTROSPECTION) {
+            protocol_mappers.push(ProtocolMapperRepresentation {
+                name: "introspection-audience".to_owned(),
+                protocol: "openid-connect",
+                protocol_mapper: "oidc-audience-mapper",
+                config: [
+                    ("included.client.audience".to_owned(), client_id.to_owned()),
+                    ("id.token.claim".to_owned(), "false".to_owned()),
+                    ("access.token.claim".to_owned(), "true".to_owned()),
+                ]
+                .into(),
+            });
+        }
 
         Self {
             client_id: client_id.to_owned(),

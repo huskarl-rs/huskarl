@@ -1,6 +1,6 @@
 # Local test credentials only. No Docker socket or public listener is needed.
 x-authentik: &authentik
-  image: ghcr.io/goauthentik/server:2026.8.3
+  image: ghcr.io/goauthentik/server:2026.11.0@sha256:2621c13c611ef730d1c8bbc807bd4d7e2e786738347352f1c9cc05dcbd005398
   environment:
     AUTHENTIK_SECRET_KEY: huskarl-local-authentik-secret-key-not-for-production
     AUTHENTIK_POSTGRESQL__HOST: postgresql
@@ -15,7 +15,7 @@ x-authentik: &authentik
 
 services:
   postgresql:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_DB: authentik
       POSTGRES_USER: authentik

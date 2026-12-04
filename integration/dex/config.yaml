@@ -9,6 +9,9 @@ web:
 
 oauth2:
   responseTypes: ["code"]
+  grantTypes:
+    - "authorization_code"
+    - "client_credentials"
   skipApprovalScreen: true
 
 staticClients:
@@ -17,6 +20,9 @@ staticClients:
     secret: huskarl-authcode-secret
     redirectURIs:
       - http://127.0.0.1:5557/callback
+  - id: huskarl-rs
+    name: huskarl client-credentials test client
+    secret: huskarl-dex-secret
 
 # Fixed-identity connector — no login form.
 connectors:

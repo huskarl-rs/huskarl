@@ -14,16 +14,22 @@ const PORT = Number(process.env.PORT ?? 3000);
 const ISSUER = process.env.ISSUER ?? `http://127.0.0.1:${PORT}`;
 
 // Fresh signing keys on each start — this is an ephemeral test oracle, so
-// rotating keys are fine (tests fetch the JWKS fresh). Both RS256 (the ecosystem
-// default for `id_token_signed_response_alg`) and ES256 are offered so clients
-// can register without negotiating an algorithm.
+// rotating keys are fine (tests fetch the JWKS fresh). RS256 (the ecosystem
+// default for `id_token_signed_response_alg`), ES256, and ML-DSA-65 (RFC 9964
+// AKP) are offered.
 const { privateKey: rsaKey } = await generateKeyPair('RS256', { extractable: true });
 const rsaJwk = { ...(await exportJWK(rsaKey)), use: 'sig', alg: 'RS256', kid: 'rsa-sig' };
 const { privateKey: ecKey } = await generateKeyPair('ES256', { extractable: true });
 const ecJwk = { ...(await exportJWK(ecKey)), use: 'sig', alg: 'ES256', kid: 'ec-sig' };
+const { privateKey: mldsaKey } = await generateKeyPair('ML-DSA-65', { extractable: true });
+const mldsaJwk = { ...(await exportJWK(mldsaKey)), use: 'sig', alg: 'ML-DSA-65', kid: 'mldsa-sig' };
 
 const configuration = {
-  jwks: { keys: [rsaJwk, ecJwk] },
+  jwks: { keys: [rsaJwk, ecJwk, mldsaJwk] },
+  enabledJWA: {
+    idTokenSigningAlgValues: ['RS256', 'ES256', 'ML-DSA-65'],
+    requestObjectSigningAlgValues: ['ES256', 'ML-DSA-65'],
+  },
 
   // Static cookie key — fine for an ephemeral test oracle; silences the
   // tamper-detection warning and keeps the interaction session stable.
@@ -55,7 +61,7 @@ const configuration = {
     // RFC 9126 pushed authorization requests (optional, not required).
     pushedAuthorizationRequests: { enabled: true, requirePushedAuthorizationRequests: false },
     // RFC 9101 JWT-secured authorization requests via the inline `request` param.
-    requestObjects: { enabled: true, request: true, requestUri: false },
+    requestObjects: { enabled: true },
   },
 };
 

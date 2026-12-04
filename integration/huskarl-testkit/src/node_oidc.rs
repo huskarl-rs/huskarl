@@ -16,7 +16,8 @@ pub struct NodeOidcProvider {
 impl NodeOidcProvider {
     pub const FEATURES: Features = Features::AUTH_CODE
         .union(Features::PAR)
-        .union(Features::JAR);
+        .union(Features::JAR)
+        .union(Features::ML_DSA);
 
     pub async fn local() -> Result<Self, Error> {
         Ok(Self {
@@ -68,10 +69,14 @@ impl TestProvider for NodeOidcProvider {
             "response_types": ["code"],
             "token_endpoint_auth_method": "client_secret_basic",
         });
+        if spec.features.contains(Features::ML_DSA) {
+            body["id_token_signed_response_alg"] = serde_json::Value::from("ML-DSA-65");
+        }
         // JAR: register the client's public key and pin the signing algorithm.
         if let Some(jwk) = &spec.signing_jwk {
+            let alg = jwk.algorithm().unwrap_or("ES256");
             body["jwks"] = serde_json::json!({ "keys": [jwk] });
-            body["request_object_signing_alg"] = serde_json::Value::from("ES256");
+            body["request_object_signing_alg"] = serde_json::Value::from(alg);
         }
 
         let response = ensure_success(

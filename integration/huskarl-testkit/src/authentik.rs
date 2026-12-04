@@ -3,10 +3,7 @@
 //! Tokens use the client ID as their audience. The shared clients are immutable,
 //! so independent test processes can safely exercise it concurrently.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use reqwest::cookie::CookieStore;
@@ -17,9 +14,28 @@ use crate::{
     spec::{ClientSpec, Features, ProvisionedClient, Transport},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientSlot {
+    ClientCredentials,
+    MlDsa,
+    MlDsaBoundKey,
+    AuthCode,
+    BoundKey,
+}
+
+impl ClientSlot {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::ClientCredentials => "huskarl",
+            Self::MlDsa | Self::MlDsaBoundKey => "huskarl-mldsa",
+            Self::AuthCode => "huskarl-authcode",
+            Self::BoundKey => "huskarl-bound-key",
+        }
+    }
+}
+
 pub struct AuthentikProvider {
-    auth_code: AtomicBool,
-    bound_key: AtomicBool,
+    slot: Mutex<ClientSlot>,
 }
 
 impl AuthentikProvider {
@@ -29,18 +45,29 @@ impl AuthentikProvider {
         .union(Features::INTROSPECTION)
         .union(Features::AUTH_CODE)
         .union(Features::OPENID_KEY_BINDING)
-        .union(Features::DEVICE);
+        .union(Features::DEVICE)
+        .union(Features::ML_DSA);
     const CLIENT_ID: &str = "huskarl-rs";
+    const ML_DSA_CLIENT_ID: &str = "huskarl-mldsa";
 
     const REDIRECT_URI: &str = "http://127.0.0.1:9001/callback";
     const BOUND_REDIRECT_URI: &str = "http://127.0.0.1:9002/callback";
+    const ML_DSA_REDIRECT_URI: &str = "http://127.0.0.1:9003/callback";
+    const ML_DSA_BOUND_REDIRECT_URI: &str = "http://127.0.0.1:9004/callback";
     const BASE: &str = "http://127.0.0.1:9000";
 
     pub async fn local() -> Result<Self, Error> {
         Ok(Self {
-            auth_code: AtomicBool::new(false),
-            bound_key: AtomicBool::new(false),
+            slot: Mutex::new(ClientSlot::ClientCredentials),
         })
+    }
+
+    fn slot(&self) -> ClientSlot {
+        *self.slot.lock().expect("client slot mutex poisoned")
+    }
+
+    fn set_slot(&self, slot: ClientSlot) {
+        *self.slot.lock().expect("client slot mutex poisoned") = slot;
     }
 }
 
@@ -51,13 +78,7 @@ impl TestProvider for AuthentikProvider {
     }
 
     fn issuer(&self, _transport: Transport) -> String {
-        let slug = if self.bound_key.load(Ordering::Relaxed) {
-            "huskarl-bound-key"
-        } else if self.auth_code.load(Ordering::Relaxed) {
-            "huskarl-authcode"
-        } else {
-            "huskarl"
-        };
+        let slug = self.slot().slug();
         format!("{}/application/o/{slug}/", Self::BASE)
     }
 
@@ -73,10 +94,25 @@ impl TestProvider for AuthentikProvider {
 
     fn auth_code_redirect_uri(&self, features: Features) -> Option<String> {
         Some(
-            if features.contains(Features::OPENID_KEY_BINDING) {
-                Self::BOUND_REDIRECT_URI
+            match (
+                features.contains(Features::OPENID_KEY_BINDING),
+                features.contains(Features::ML_DSA),
+            ) {
+                (true, true) => Self::ML_DSA_BOUND_REDIRECT_URI,
+                (true, false) => Self::BOUND_REDIRECT_URI,
+                (false, true) => Self::ML_DSA_REDIRECT_URI,
+                (false, false) => Self::REDIRECT_URI,
+            }
+            .to_owned(),
+        )
+    }
+
+    fn client_credentials_audience(&self, features: Features) -> Option<String> {
+        Some(
+            if features.contains(Features::ML_DSA) {
+                Self::ML_DSA_CLIENT_ID
             } else {
-                Self::REDIRECT_URI
+                Self::CLIENT_ID
             }
             .to_owned(),
         )
@@ -98,8 +134,7 @@ impl TestProvider for AuthentikProvider {
             {
                 return Err("Authentik device client does not support redirects, custom audience or registered keys".into());
             }
-            self.auth_code.store(false, Ordering::Relaxed);
-            self.bound_key.store(true, Ordering::Relaxed);
+            self.set_slot(ClientSlot::BoundKey);
             return Ok(ProvisionedClient {
                 client_id: "huskarl-bound-key".into(),
                 secret: Some("huskarl-bound-key-secret".into()),
@@ -108,6 +143,11 @@ impl TestProvider for AuthentikProvider {
         }
         if spec.features == Features::AUTH_CODE
             || spec.features == Features::AUTH_CODE.union(Features::OPENID_KEY_BINDING)
+            || spec.features == Features::AUTH_CODE.union(Features::ML_DSA)
+            || spec.features
+                == Features::AUTH_CODE
+                    .union(Features::OPENID_KEY_BINDING)
+                    .union(Features::ML_DSA)
         {
             let redirect_uri = self.auth_code_redirect_uri(spec.features).unwrap();
             if spec.redirect_uris != [redirect_uri]
@@ -116,24 +156,51 @@ impl TestProvider for AuthentikProvider {
             {
                 return Err("Authentik auth-code client requires its fixed redirect and no custom audience or key".into());
             }
-            self.auth_code.store(true, Ordering::Relaxed);
-            self.bound_key.store(bound_key, Ordering::Relaxed);
-            let client_id = if bound_key {
-                "huskarl-bound-key"
-            } else {
-                "huskarl-authcode"
+            let ml_dsa = spec.features.contains(Features::ML_DSA);
+            let slot = match (bound_key, ml_dsa) {
+                (true, true) => ClientSlot::MlDsaBoundKey,
+                (true, false) => ClientSlot::BoundKey,
+                (false, true) => ClientSlot::MlDsa,
+                (false, false) => ClientSlot::AuthCode,
             };
+            self.set_slot(slot);
+            let client_id = slot.slug();
             return Ok(ProvisionedClient {
                 client_id: client_id.to_owned(),
                 secret: Some(format!("{client_id}-secret").into()),
                 redirect_uris: spec.redirect_uris,
             });
         }
-        if spec
-            .features
-            .intersects(Features::AUTH_CODE | Features::OPENID_KEY_BINDING | Features::DEVICE)
-        {
-            return Err("Authentik uses separate clients for auth-code, device, and client-credentials flows".into());
+        if spec.features == Features::CLIENT_CREDENTIALS.union(Features::ML_DSA) {
+            if spec
+                .audience
+                .as_deref()
+                .is_some_and(|aud| aud != Self::ML_DSA_CLIENT_ID)
+            {
+                return Err(
+                    "Authentik ML-DSA static client audience must equal huskarl-mldsa".into(),
+                );
+            }
+            if !spec.redirect_uris.is_empty() || spec.signing_jwk.is_some() {
+                return Err(
+                    "Authentik ML-DSA static client does not support redirects or client keys"
+                        .into(),
+                );
+            }
+            self.set_slot(ClientSlot::MlDsa);
+            return Ok(ProvisionedClient {
+                client_id: Self::ML_DSA_CLIENT_ID.to_owned(),
+                secret: Some("huskarl-mldsa-secret".into()),
+                redirect_uris: vec![],
+            });
+        }
+        if spec.features.intersects(
+            Features::AUTH_CODE
+                | Features::OPENID_KEY_BINDING
+                | Features::DEVICE
+                | Features::ML_DSA,
+        ) {
+            return Err("Authentik uses separate clients for auth-code, device, ML-DSA, and client-credentials flows".into());
         }
         if spec
             .audience
@@ -145,8 +212,7 @@ impl TestProvider for AuthentikProvider {
         if !spec.redirect_uris.is_empty() || spec.signing_jwk.is_some() {
             return Err("Authentik static client does not support redirects or client keys".into());
         }
-        self.auth_code.store(false, Ordering::Relaxed);
-        self.bound_key.store(false, Ordering::Relaxed);
+        self.set_slot(ClientSlot::ClientCredentials);
         Ok(ProvisionedClient {
             client_id: Self::CLIENT_ID.to_owned(),
             secret: Some("huskarl-authentik-secret".into()),
@@ -167,10 +233,11 @@ impl AuthentikProvider {
     async fn drive_flow(&self, authorize_url: &str, user_code: Option<&str>) -> Result<(), Error> {
         // Each login gets an isolated session. Drive the same challenge API as
         // Authentik's browser UI, preserving its original query and CSRF cookie.
-        let redirect_uri = if self.bound_key.load(Ordering::Relaxed) {
-            Self::BOUND_REDIRECT_URI
-        } else {
-            Self::REDIRECT_URI
+        let redirect_uri = match self.slot() {
+            ClientSlot::BoundKey => Self::BOUND_REDIRECT_URI,
+            ClientSlot::MlDsa => Self::ML_DSA_REDIRECT_URI,
+            ClientSlot::MlDsaBoundKey => Self::ML_DSA_BOUND_REDIRECT_URI,
+            ClientSlot::ClientCredentials | ClientSlot::AuthCode => Self::REDIRECT_URI,
         };
         let cookies = Arc::new(reqwest::cookie::Jar::default());
         let browser = reqwest::Client::builder()
