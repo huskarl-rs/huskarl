@@ -43,7 +43,7 @@ form_urlencoded = { version = "1.2", default-features = false, features = ["std"
 hex = { version = "0.4", default-features = false, features = ["std"] }
 httpdate = { version = "1.0.3", default-features = false }
 rand = { version = "0.10", default-features = false, features = ["std", "sys_rng", "thread_rng"] }
-serde = { version = "1.0.203", default-features = false, features = ["derive", "std"] }
+serde = { version = "1.0.221", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.50", default-features = false, features = ["std"] }
 sha2 = { version = "0.11", default-features = false }
 snafu = { version = "0.9", default-features = false, features = ["rust_1_81", "std"] }
