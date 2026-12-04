@@ -49,6 +49,9 @@ fn auth_code(p: &dyn TestProvider, f: Features) -> BoxFuture<'_> {
 fn device(p: &dyn TestProvider, f: Features) -> BoxFuture<'_> {
     Box::pin(suite::device_flow(p, f))
 }
+fn token_exchange(p: &dyn TestProvider, f: Features) -> BoxFuture<'_> {
+    Box::pin(suite::token_exchange_flow(p, f))
+}
 
 pub const FLOWS: &[Flow] = &[
     Flow {
@@ -74,6 +77,10 @@ pub const FLOWS: &[Flow] = &[
             Variant {
                 name: "private_key_jwt",
                 required: Features::CLIENT_CREDENTIALS.union(Features::PRIVATE_KEY_JWT),
+            },
+            Variant {
+                name: "ml_dsa",
+                required: Features::CLIENT_CREDENTIALS.union(Features::ML_DSA),
             },
         ],
     },
@@ -110,12 +117,26 @@ pub const FLOWS: &[Flow] = &[
         }],
     },
     Flow {
+        name: "token_exchange",
+        body: token_exchange,
+        variants: &[Variant {
+            name: "plain",
+            required: Features::CLIENT_CREDENTIALS.union(Features::TOKEN_EXCHANGE),
+        }],
+    },
+    Flow {
         name: "auth_code",
         body: auth_code,
         variants: &[
             Variant {
                 name: "bound_key_refresh",
                 required: Features::AUTH_CODE.union(Features::OPENID_KEY_BINDING),
+            },
+            Variant {
+                name: "bound_key_ml_dsa",
+                required: Features::AUTH_CODE
+                    .union(Features::OPENID_KEY_BINDING)
+                    .union(Features::ML_DSA),
             },
             Variant {
                 name: "direct",
@@ -128,6 +149,16 @@ pub const FLOWS: &[Flow] = &[
             Variant {
                 name: "jar",
                 required: Features::AUTH_CODE.union(Features::JAR),
+            },
+            Variant {
+                name: "ml_dsa",
+                required: Features::AUTH_CODE.union(Features::ML_DSA),
+            },
+            Variant {
+                name: "jar_ml_dsa",
+                required: Features::AUTH_CODE
+                    .union(Features::JAR)
+                    .union(Features::ML_DSA),
             },
         ],
     },

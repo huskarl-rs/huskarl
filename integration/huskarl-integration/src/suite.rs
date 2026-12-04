@@ -22,6 +22,9 @@ use huskarl::{
         core::OAuth2ExchangeGrant,
         device_authorization::{self, DeviceAuthorizationGrant, PollResult},
         refresh::{RefreshGrant, RefreshGrantParameters},
+        token_exchange::{
+            SecurityToken, SecurityTokenType, TokenExchangeGrant, TokenExchangeGrantParameters,
+        },
     },
     token::id_token::IdTokenValidator,
 };
@@ -116,6 +119,18 @@ async fn assert_accepted(
     );
 }
 
+/// Asserts a compact JWS carries the `ML-DSA-65` `alg` header.
+fn assert_ml_dsa_jws(raw: &str, kind: &str) {
+    let parsed = parse_compact_jws::<(), serde_json::Value>(raw)
+        .unwrap_or_else(|e| panic!("ML-DSA variant: parse {kind} JWS: {e}"));
+    assert_eq!(
+        parsed.header.alg.as_ref(),
+        "ML-DSA-65",
+        "ML-DSA variant: expected ML-DSA-65 {kind} alg header, got {:?}",
+        parsed.header.alg
+    );
+}
+
 /// Builds an authorizer over a client-credentials grant; `dpop` sender-constrains it.
 fn client_credentials_authorizer(
     metadata: &AuthorizationServerMetadata,
@@ -153,9 +168,13 @@ pub async fn client_credentials_flow(provider: &dyn TestProvider, features: Feat
             .expect("generate private_key_jwt key")
     });
 
+    let audience = provider
+        .client_credentials_audience(features)
+        .unwrap_or_else(|| AUDIENCE.to_owned());
+
     let spec = ClientSpec::builder()
         .features(features)
-        .audience(AUDIENCE)
+        .audience(&audience)
         .maybe_signing_jwk(
             client_assertion_key
                 .as_ref()
@@ -166,7 +185,7 @@ pub async fn client_credentials_flow(provider: &dyn TestProvider, features: Feat
 
     let http = http_client();
     let metadata = fetch_metadata(provider, &http, Transport::Plain).await;
-    let validator = jwks_validator(&metadata, &http, AUDIENCE).await;
+    let validator = jwks_validator(&metadata, &http, &audience).await;
 
     let dpop = features.contains(Features::DPOP).then(|| {
         let key = PrivateKey::generate(GenerateAlgorithm::Es256, Some("dpop-key".to_owned()))
@@ -213,6 +232,12 @@ pub async fn client_credentials_flow(provider: &dyn TestProvider, features: Feat
             auth.starts_with("Bearer "),
             "plain variant: expected a Bearer Authorization header, got {auth:?}"
         );
+        if features.contains(Features::ML_DSA) {
+            let raw = auth
+                .strip_prefix("Bearer ")
+                .expect("ML-DSA variant: expected Bearer token");
+            assert_ml_dsa_jws(raw, "access token");
+        }
     }
 
     assert_accepted(&validator, &headers, None).await;
@@ -353,7 +378,12 @@ pub async fn auth_code_flow(provider: &dyn TestProvider, features: Features) {
 
     let bound_key = features.contains(Features::OPENID_KEY_BINDING);
     let proof_key = bound_key.then(|| {
-        PrivateKey::generate(GenerateAlgorithm::Es256, None).expect("generate binding key")
+        let alg = if features.contains(Features::ML_DSA) {
+            GenerateAlgorithm::MlDsa65
+        } else {
+            GenerateAlgorithm::Es256
+        };
+        PrivateKey::generate(alg, None).expect("generate binding key")
     });
     let expected_jkt = proof_key
         .as_ref()
@@ -361,8 +391,12 @@ pub async fn auth_code_flow(provider: &dyn TestProvider, features: Features) {
     let dpop = proof_key.map(|key| Dpop::builder().signer(key).build());
 
     let jar_key = features.contains(Features::JAR).then(|| {
-        PrivateKey::generate(GenerateAlgorithm::Es256, Some("jar-key".to_owned()))
-            .expect("generate JAR key")
+        let alg = if features.contains(Features::ML_DSA) {
+            GenerateAlgorithm::MlDsa65
+        } else {
+            GenerateAlgorithm::Es256
+        };
+        PrivateKey::generate(alg, Some("jar-key".to_owned())).expect("generate JAR key")
     });
 
     let spec = ClientSpec::builder()
@@ -456,6 +490,14 @@ pub async fn auth_code_flow(provider: &dyn TestProvider, features: Features) {
     .await
     .expect("auth-code flow timed out — login likely did not reach the loopback callback");
     let completed = token_and_id.expect("complete auth-code flow");
+    if features.contains(Features::ML_DSA) {
+        let raw = completed
+            .token_response
+            .id_token()
+            .expect("ML-DSA variant: raw id_token present")
+            .token();
+        assert_ml_dsa_jws(raw, "ID token");
+    }
     if let Some(expected_jkt) = expected_jkt {
         // Completion already validated the initial ID token; the helper also
         // checks its raw wire shape, since the typed confirmation claim does not
@@ -619,7 +661,7 @@ fn assert_bound_id_token(
     let claims: serde_json::Value = serde_json::from_slice(&payload).unwrap();
     let jwk = &claims["cnf"]["jwk"];
     assert!(
-        jwk.get("d").is_none(),
+        jwk.get("d").is_none() && jwk.get("priv").is_none(),
         "ID token must contain only the public key"
     );
     let public: PublicJwk = serde_json::from_value(jwk.clone()).expect("cnf.jwk public key");
@@ -674,6 +716,84 @@ pub async fn mtls_flow(provider: &dyn TestProvider, features: Features) {
         .unwrap();
 
     assert_accepted(&validator, &headers, Some(&client_cert_der)).await;
+}
+
+/// Bootstrap an access token via client credentials, then exchange it (RFC 8693).
+pub async fn token_exchange_flow(provider: &dyn TestProvider, features: Features) {
+    let audience = provider
+        .client_credentials_audience(features)
+        .unwrap_or_else(|| AUDIENCE.to_owned());
+    let spec = ClientSpec::builder()
+        .features(features)
+        .audience(&audience)
+        .build();
+    let (client, secret) = provision_with_secret(provider, spec).await;
+
+    let http = http_client();
+    let metadata = fetch_metadata(provider, &http, Transport::Plain).await;
+    let validator = jwks_validator(&metadata, &http, &audience).await;
+
+    let cc_grant = ClientCredentialsGrant::builder_from_metadata(&metadata)
+        .client_id(&client.client_id)
+        .http_client(http.clone())
+        .client_auth(ClientSecret::new(ProvidedSecret::new(secret.clone())))
+        .build();
+
+    let initial = cc_grant
+        .exchange(ClientCredentialsGrantParameters::new())
+        .await
+        .expect("initial client-credentials exchange");
+    let subject_token = initial
+        .access_token()
+        .expose_header_value()
+        .expect("initial header value")
+        .to_str()
+        .expect("ascii header")
+        .strip_prefix("Bearer ")
+        .expect("Bearer access token")
+        .to_owned();
+
+    let exchange_grant = TokenExchangeGrant::builder_from_metadata(&metadata)
+        .client_id(&client.client_id)
+        .http_client(http.clone())
+        .client_auth(ClientSecret::new(ProvidedSecret::new(secret)))
+        .build();
+
+    let exchanged = exchange_grant
+        .exchange(
+            TokenExchangeGrantParameters::builder()
+                .subject(
+                    SecurityToken::builder()
+                        .token(subject_token)
+                        .token_type(SecurityTokenType::AccessToken)
+                        .build(),
+                )
+                .build(),
+        )
+        .await
+        .expect("RFC 8693 token exchange");
+
+    assert_ne!(
+        initial
+            .access_token()
+            .expose_header_value()
+            .expect("initial header value"),
+        exchanged
+            .access_token()
+            .expose_header_value()
+            .expect("exchanged header value"),
+        "token exchange should mint a new access token"
+    );
+
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        exchanged
+            .access_token()
+            .expose_header_value()
+            .expect("authorization header value"),
+    );
+    assert_accepted(&validator, &headers, None).await;
 }
 
 /// Negative test: a token must be rejected by a validator requiring a different audience.

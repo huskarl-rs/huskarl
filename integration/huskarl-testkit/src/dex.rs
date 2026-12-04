@@ -17,7 +17,7 @@ pub struct DexProvider {
 }
 
 impl DexProvider {
-    pub const FEATURES: Features = Features::AUTH_CODE;
+    pub const FEATURES: Features = Features::AUTH_CODE.union(Features::CLIENT_CREDENTIALS);
 
     pub async fn local() -> Result<Self, Error> {
         Ok(Self {
@@ -40,6 +40,10 @@ impl TestProvider for DexProvider {
         self.issuer.clone()
     }
 
+    fn uses_oidc_discovery(&self) -> bool {
+        true
+    }
+
     fn auth_code_redirect_uri(&self, _features: Features) -> Option<String> {
         Some(self.redirect_uri.clone())
     }
@@ -52,10 +56,17 @@ impl TestProvider for DexProvider {
             )
             .into());
         }
+        if spec.features.contains(Features::AUTH_CODE) {
+            return Ok(ProvisionedClient {
+                client_id: self.client_id.clone(),
+                secret: Some(self.client_secret.clone()),
+                redirect_uris: vec![self.redirect_uri.clone()],
+            });
+        }
         Ok(ProvisionedClient {
-            client_id: self.client_id.clone(),
-            secret: Some(self.client_secret.clone()),
-            redirect_uris: vec![self.redirect_uri.clone()],
+            client_id: "huskarl-rs".to_owned(),
+            secret: Some("huskarl-dex-secret".into()),
+            redirect_uris: vec![],
         })
     }
 

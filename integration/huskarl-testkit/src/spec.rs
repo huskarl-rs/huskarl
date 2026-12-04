@@ -32,6 +32,10 @@ bitflags! {
         const PRIVATE_KEY_JWT = 1 << 9;
         /// OIDC Key Binding, including refresh.
         const OPENID_KEY_BINDING = 1 << 10;
+        /// RFC 9964 ML-DSA-65 token signing (AKP JWKs).
+        const ML_DSA = 1 << 11;
+        /// RFC 8693 token exchange.
+        const TOKEN_EXCHANGE = 1 << 12;
     }
 }
 

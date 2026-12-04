@@ -54,15 +54,22 @@ what the `TestProvider` seam abstracts.
 
 | flow / variant | Keycloak | Dex | node-oidc | Authentik |
 |---|---|---|---|---|
-| client_credentials/plain | ✓ | — | — | ✓ |
+| client_credentials/plain | ✓ | ✓ | — | ✓ |
 | client_credentials (dpop, private_key_jwt) | ✓ | — | — | — |
+| client_credentials/ml_dsa | — | — | — | ✓ |
 | refresh | ✓ | — | — | — |
 | introspection | ✓ | — | — | ✓ |
 | mtls | ✓ | — | — | — |
-| rejection (wrong_audience) | ✓ | — | — | ✓ |
+| token_exchange | ✓ | — | — | — |
+| rejection (wrong_audience) | ✓ | ✓ | — | ✓ |
 | auth_code/direct | ✓ | ✓ | ✓ | ✓ |
 | auth_code/par | ✓ | — | ✓ | — |
 | auth_code/jar | ✓ | — | ✓ | — |
+| auth_code/ml_dsa | — | — | ✓ | ✓ |
+| auth_code/jar_ml_dsa | — | — | ✓ | — |
+| auth_code/bound_key_refresh | — | — | — | ✓ |
+| auth_code/bound_key_ml_dsa | — | — | — | ✓ |
+| device/bound_key_refresh | — | — | — | ✓ |
 
 node-oidc-provider issues opaque access tokens, so the client-credentials/JWKS
 flows are out of its feature set; it covers the authorization-code family
@@ -135,11 +142,12 @@ and drives Keycloak's login form headlessly.
 
 ### Dex
 
-Dex serves OIDC on `http://127.0.0.1:5556/dex` with a static auth-code client
+Dex serves OIDC on `http://127.0.0.1:5556/dex` with static clients
 (`integration/dex/config.yaml`) and the mock connector (fixed identity, no login
-form), so `auth_code` is driven as a pure redirect chain. The client's redirect
-URI is pinned to port 5557. Dex doesn't support client credentials / introspection
-/ mTLS here, so those flows skip.
+form), so `auth_code` is driven as a pure redirect chain. The auth-code client's
+redirect URI is pinned to port 5557, and Dex 2.46+ also serves
+`client_credentials` (`client_credentials/plain` and `rejection/wrong_audience`)
+via the `huskarl-rs` static client. Introspection, refresh, and mTLS flows skip.
 
 ```sh
 mise run dex:test
@@ -155,7 +163,10 @@ reference OIDC implementation — as a conformant oracle on
 client registration** (no static or admin-provisioned clients), and login is
 driven headlessly through the built-in `devInteractions` UI (a fixed identity:
 any username, any password). It serves the authorization-code family —
-`auth_code/{direct,par,jar}` — and skips the rest (opaque access tokens).
+`auth_code/{direct,par,jar,ml_dsa,jar_ml_dsa}` — and skips the rest (opaque
+access tokens). The ML-DSA variants use Node.js 24.7+ and `oidc-provider` 9.5+
+to verify ML-DSA-65 ID tokens (`auth_code/ml_dsa`) and ML-DSA-65 JAR request
+objects signed by Huskarl (`auth_code/jar_ml_dsa`).
 
 ```sh
 mise run node-oidc:test    # builds + starts the container, runs tests
@@ -215,6 +226,16 @@ To run either binding variant against the running stack:
 cargo test -p huskarl-integration --test authentik --features authentik -- auth_code::bound_key_refresh
 cargo test -p huskarl-integration --test authentik --features authentik -- device::bound_key_refresh
 ```
+
+A fourth confidential client, `huskarl-mldsa` / `huskarl-mldsa-secret`, uses an
+ML-DSA-65 signing certificate (`authentik_crypto.certificatekeypair`) with
+`http://127.0.0.1:9003/callback` (`auth_code::ml_dsa`) and
+`http://127.0.0.1:9004/callback` (`auth_code::bound_key_ml_dsa`). The
+`client_credentials::ml_dsa` and `auth_code::ml_dsa` variants verify that the
+issued access and ID tokens carry the `ML-DSA-65` JWS `alg` header and validate
+them locally against Authentik's RFC 9964 `kty: "AKP"` JWKS endpoint. The
+`auth_code::bound_key_ml_dsa` variant additionally binds the ID token and
+refreshes with an ML-DSA-65 DPoP proof key.
 
 The generic refresh test requires a refresh token from client credentials,
 which Authentik does not issue, so it is skipped along with unsupported variants.
