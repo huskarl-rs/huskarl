@@ -1,6 +1,6 @@
 [package]
 name = "huskarl"
-version = "0.11.11"
+version = "0.12.0"
 edition = "2024"
 rust-version = "1.92"
 description = '''
@@ -44,7 +44,7 @@ url = ["huskarl-core/url"]
 jiff = { workspace = true }
 tracing = { version = "0.1.36", default-features = false, features = ["std", "attributes"], optional = true }
 metrics = { workspace = true, optional = true }
-huskarl-core = { version = "0.10.11", path = "../huskarl-core" }
+huskarl-core = { version = "0.11.0", path = "../huskarl-core" }
 huskarl-macros = { version = "0.4", path = "../huskarl-macros" }
 
 arc-swap = "1"
@@ -65,11 +65,11 @@ url = { workspace = true, optional = true }
 
 ### Dependencies available on all platforms except WASM-not-WASI
 [target.'cfg(not(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none"))))'.dependencies]
-huskarl-crypto-native = { version = "0.11.4", path = "../huskarl-crypto-native", optional = true }
+huskarl-crypto-native = { version = "0.12.0", path = "../huskarl-crypto-native", optional = true }
 
 ### Dependencies available on WASM-not-WASI
 [target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
-huskarl-crypto-webcrypto = { version = "0.11", path = "../huskarl-crypto-webcrypto", optional = true }
+huskarl-crypto-webcrypto = { version = "0.12", path = "../huskarl-crypto-webcrypto", optional = true }
 getrandom = { version = "0.4", default-features = false, features = ["wasm_js"] }
 gloo-timers = { version = "0.4", default-features = false, features = ["futures"] }
 web-time = { version = "1.1", default-features = false }

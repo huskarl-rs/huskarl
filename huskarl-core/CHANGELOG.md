@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0](https://github.com/huskarl-rs/huskarl/compare/huskarl-core-v0.10.11...huskarl-core-v0.11.0) - 2026-12-05
+
+### Added
+
+- *(crypto-native)* [**breaking**] Add ML-DSA (RFC 9964) signing and verification ([#402](https://github.com/huskarl-rs/huskarl/pull/402))
+- *(core)* [**breaking**] Add RFC 9964 AKP JWK support ([#401](https://github.com/huskarl-rs/huskarl/pull/401))
+
+### Fixed
+
+- *(core)* Add futures-util explicitly to dev-dependencies with async-await feature ([#408](https://github.com/huskarl-rs/huskarl/pull/408))
+- *(jwt)* [**breaking**] reject explicit null in registered claims ([#392](https://github.com/huskarl-rs/huskarl/pull/392))
+
+### Other
+
+- [**breaking**] Rename DPoP to Dpop, move DPoP validator code to core, tighten thumbprint signature ([#404](https://github.com/huskarl-rs/huskarl/pull/404))
+- Update dependencies ([#400](https://github.com/huskarl-rs/huskarl/pull/400))
+
 ## [0.10.11](https://github.com/huskarl-rs/huskarl/compare/huskarl-core-v0.10.10...huskarl-core-v0.10.11) - 2026-11-17
 
 ### Added

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/huskarl-rs/huskarl/compare/huskarl-crypto-webcrypto-v0.11.2...huskarl-crypto-webcrypto-v0.12.0) - 2026-12-05
+
+### Added
+
+- *(core)* [**breaking**] Add RFC 9964 AKP JWK support ([#401](https://github.com/huskarl-rs/huskarl/pull/401))
+
 ## [0.11.2](https://github.com/huskarl-rs/huskarl/compare/huskarl-crypto-webcrypto-v0.11.1...huskarl-crypto-webcrypto-v0.11.2) - 2026-11-17
 
 ### Other
