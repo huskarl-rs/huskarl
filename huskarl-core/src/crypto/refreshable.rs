@@ -237,7 +237,8 @@ struct RefreshTimestamps {
 /// A [`Refreshable`] combined with TTL, failure-backoff, and rate-limiting policy.
 pub(crate) struct ScheduledRefreshable<V> {
     inner: Refreshable<V>,
-    metrics_name: Option<String>,
+    #[cfg(feature = "metrics")]
+    metric_labels: Vec<::metrics::Label>,
     timer: Arc<dyn Timer>,
     ttl: Duration,
     failure_backoff: Duration,
@@ -296,8 +297,10 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
         /// succeeds in a cold state that self-heals, rather than failing. `None`
         /// (the default) keeps a failed initial fetch fatal.
         fallback: Option<V>,
-        /// Stable source name for refresh metrics (requires the metrics feature).
-        metrics_name: Option<String>,
+        /// Extra labels applied to `huskarl.crypto.refresh` counters.
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
         /// Timer used for refresh scheduling.
         #[builder(default = Arc::<PlatformTimer>::default())]
         timer: Arc<dyn Timer>,
@@ -317,7 +320,7 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
             // build as the last failure so the first retry waits one `cold_backoff`
             // (the floor). Escalation begins only once a cold *retry* also fails.
             (Err(e), Some(seed)) => {
-                warn_refresh_failed(metrics_name.as_deref(), "init", true, &e);
+                warn_refresh_failed("init", true, &e);
                 (
                     seed,
                     RefreshTimestamps {
@@ -333,7 +336,8 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
         let cold = AtomicBool::new(timestamps.last_refreshed.is_none());
         Ok(Self {
             inner: Refreshable::from_seed(initial, factory),
-            metrics_name,
+            #[cfg(feature = "metrics")]
+            metric_labels,
             timer,
             ttl,
             failure_backoff,
@@ -426,11 +430,22 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
 
     fn metric(&self, trigger: &'static str, outcome: &'static str) {
         #[cfg(feature = "metrics")]
-        if let Some(name) = &self.metrics_name {
-            metrics::counter!("huskarl.crypto.refresh", "name" => name.clone(), "trigger" => trigger, "outcome" => outcome).increment(1);
+        if self.metric_labels.is_empty() {
+            ::metrics::counter!(
+                "huskarl.crypto.refresh",
+                "trigger" => trigger,
+                "outcome" => outcome,
+            )
+            .increment(1);
+        } else {
+            let mut labels = Vec::with_capacity(self.metric_labels.len() + 2);
+            labels.extend(self.metric_labels.iter().cloned());
+            labels.push(::metrics::Label::new("trigger", trigger));
+            labels.push(::metrics::Label::new("outcome", outcome));
+            ::metrics::counter!("huskarl.crypto.refresh", labels).increment(1);
         }
         #[cfg(not(feature = "metrics"))]
-        let _ = (&self.metrics_name, trigger, outcome);
+        let _ = (self, trigger, outcome);
     }
 
     fn record_refresh(&self, success: bool) {
@@ -549,7 +564,7 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
                 false
             }
             Err(e) => {
-                warn_refresh_failed(self.metrics_name.as_deref(), trigger, self.is_cold(), &e);
+                warn_refresh_failed(trigger, self.is_cold(), &e);
                 false
             }
         }
@@ -587,7 +602,7 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
             // The outcome was already recorded under the lock.
             Ok(Some(GatedRefresh::Refreshed)) => {}
             Err(e) => {
-                warn_refresh_failed(self.metrics_name.as_deref(), "read", self.is_cold(), &e);
+                warn_refresh_failed("read", self.is_cold(), &e);
             }
             Ok(Some(GatedRefresh::Blocked)) => self.metric("read", "skipped"),
             // Another caller owns or just finished the load; keep the current snapshot.
@@ -629,7 +644,7 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
     }
 }
 
-fn warn_refresh_failed(name: Option<&str>, trigger: &'static str, cold: bool, error: &Error) {
+fn warn_refresh_failed(trigger: &'static str, cold: bool, error: &Error) {
     #[cfg(feature = "tracing")]
     {
         let message = if trigger == "init" {
@@ -641,14 +656,13 @@ fn warn_refresh_failed(name: Option<&str>, trigger: &'static str, cold: bool, er
         };
         tracing::warn!(
             operation = "huskarl.crypto.refresh",
-            name,
             trigger,
             error = %error,
             "{message}"
         );
     }
     #[cfg(not(feature = "tracing"))]
-    let _ = (name, trigger, cold, error);
+    let _ = (trigger, cold, error);
 }
 
 #[cfg(test)]
@@ -1165,78 +1179,18 @@ mod tests {
 
     #[cfg(feature = "metrics")]
     mod refresh_metrics {
-        use std::{
-            collections::HashMap,
-            sync::{Mutex, atomic::AtomicU64},
-        };
-
-        use metrics::{
-            Counter, CounterFn, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString,
-            Unit,
-        };
-
         use super::*;
+        use crate::crypto::test_metrics::Capture;
 
-        #[derive(Default)]
-        struct Count(AtomicU64);
-        impl CounterFn for Count {
-            fn increment(&self, value: u64) {
-                self.0.fetch_add(value, Ordering::SeqCst);
-            }
-            fn absolute(&self, value: u64) {
-                self.0.fetch_max(value, Ordering::SeqCst);
-            }
-        }
-
-        #[derive(Default)]
-        struct Capture(Mutex<HashMap<Key, Arc<Count>>>);
-        impl Recorder for Capture {
-            fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-            fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-            fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-            fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
-                Counter::from_arc(
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .entry(key.clone())
-                        .or_default()
-                        .clone(),
-                )
-            }
-            fn register_gauge(&self, _: &Key, _: &Metadata<'_>) -> Gauge {
-                Gauge::noop()
-            }
-            fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram {
-                Histogram::noop()
-            }
-        }
-        impl Capture {
-            fn count(&self, trigger: &str, outcome: &str) -> u64 {
-                let has = |key: &Key, name: &str, value: &str| {
-                    key.labels().any(|l| l.key() == name && l.value() == value)
-                };
-                self.0
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(key, _)| {
-                        key.name() == "huskarl.crypto.refresh"
-                            && has(key, "name", "source")
-                            && has(key, "trigger", trigger)
-                            && has(key, "outcome", outcome)
-                    })
-                    .map(|(_, count)| count.0.load(Ordering::SeqCst))
-                    .sum()
-            }
-            fn total(&self) -> u64 {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .map(|count| count.0.load(Ordering::SeqCst))
-                    .sum()
-            }
+        fn count(capture: &Capture, trigger: &str, outcome: &str) -> u64 {
+            capture.count(
+                "huskarl.crypto.refresh",
+                &[
+                    ("name", "source"),
+                    ("trigger", trigger),
+                    ("outcome", outcome),
+                ],
+            )
         }
 
         #[tokio::test(flavor = "current_thread")]
@@ -1260,7 +1214,7 @@ mod tests {
                 .ttl(Duration::from_hours(1))
                 .min_refresh_interval(Duration::from_hours(1))
                 .failure_backoff(Duration::ZERO)
-                .metrics_name("source".to_owned())
+                .metric_labels(vec![::metrics::Label::new("name", "source")])
                 .build()
                 .await
                 .unwrap();
@@ -1274,11 +1228,11 @@ mod tests {
             );
             sr.poll_refresh_ahead().await;
 
-            assert_eq!(capture.count("stale", "skipped"), 1);
-            assert_eq!(capture.count("miss", "success"), 1);
-            assert_eq!(capture.count("miss", "skipped"), 1);
-            assert_eq!(capture.count("forced", "failure"), 1);
-            assert_eq!(capture.count("read", "skipped"), 1);
+            assert_eq!(count(&capture, "stale", "skipped"), 1);
+            assert_eq!(count(&capture, "miss", "success"), 1);
+            assert_eq!(count(&capture, "miss", "skipped"), 1);
+            assert_eq!(count(&capture, "forced", "failure"), 1);
+            assert_eq!(count(&capture, "read", "skipped"), 1);
             assert_eq!(capture.total(), 5, "construction is not counted");
         }
 
@@ -1296,19 +1250,19 @@ mod tests {
                 .ttl(Duration::ZERO)
                 .min_refresh_interval(Duration::ZERO)
                 .failure_backoff(Duration::ZERO)
-                .metrics_name("source".to_owned())
+                .metric_labels(vec![::metrics::Label::new("name", "source")])
                 .build()
                 .await
                 .unwrap();
 
             tokio::join!(sr.poll_refresh_ahead(), sr.poll_refresh_ahead());
-            assert_eq!(capture.count("read", "success"), 1);
-            assert_eq!(capture.count("read", "in_flight"), 1);
+            assert_eq!(count(&capture, "read", "success"), 1);
+            assert_eq!(count(&capture, "read", "in_flight"), 1);
 
             let (a, b) = tokio::join!(sr.try_refresh_on_miss(), sr.try_refresh_on_miss());
             assert!(a && b);
-            assert_eq!(capture.count("miss", "success"), 1);
-            assert_eq!(capture.count("miss", "adopted"), 1);
+            assert_eq!(count(&capture, "miss", "success"), 1);
+            assert_eq!(count(&capture, "miss", "adopted"), 1);
         }
 
         /// A read that the policy blocks under the lock is a skip, not a
@@ -1322,7 +1276,7 @@ mod tests {
                 .ttl(Duration::ZERO)
                 .min_refresh_interval(Duration::ZERO)
                 .failure_backoff(Duration::from_hours(1))
-                .metrics_name("source".to_owned())
+                .metric_labels(vec![::metrics::Label::new("name", "source")])
                 .build()
                 .await
                 .unwrap();
@@ -1330,20 +1284,20 @@ mod tests {
             sr.poll_refresh_ahead().await;
             sr.refresh_ahead_with_policy().await;
 
-            assert_eq!(capture.count("read", "failure"), 1);
-            assert_eq!(capture.count("read", "skipped"), 1);
-            assert_eq!(capture.count("read", "in_flight"), 0);
+            assert_eq!(count(&capture, "read", "failure"), 1);
+            assert_eq!(count(&capture, "read", "skipped"), 1);
+            assert_eq!(count(&capture, "read", "in_flight"), 0);
         }
 
         #[tokio::test(flavor = "current_thread")]
-        async fn unnamed_sources_emit_nothing() {
+        async fn default_labels_emit_refresh_counters() {
             let capture = Capture::default();
             let _guard = metrics::set_default_local_recorder(&capture);
             let calls = Arc::new(AtomicUsize::new(0));
             let sr = scheduled(calls, Duration::ZERO, Duration::ZERO, Duration::ZERO).await;
             sr.poll_refresh_ahead().await;
             assert!(sr.try_refresh_on_miss().await);
-            assert_eq!(capture.total(), 0);
+            assert_eq!(capture.total(), 2);
         }
     }
 

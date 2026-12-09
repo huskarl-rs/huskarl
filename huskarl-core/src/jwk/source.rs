@@ -47,6 +47,9 @@ pub struct JwksSource {
     ttl: Duration,
     /// How a failed initial JWKS fetch at build time is handled.
     startup: JwksStartup,
+    /// Extra labels applied to this source's metrics.
+    #[cfg(feature = "metrics")]
+    metric_labels: Vec<::metrics::Label>,
 }
 
 /// How [`JwksSource`] handles a failed initial JWKS fetch at build time.
@@ -107,6 +110,12 @@ impl JwksSource {
         /// [`FailFast`](JwksStartup::FailFast): a failed boot-time fetch is fatal.
         #[builder(default)]
         startup: JwksStartup,
+        /// Extra labels applied to this source's metrics.
+        ///
+        /// See [refresh metrics](crate::crypto#refresh-metrics) for labels and outcomes.
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Self {
         Self {
             clock,
@@ -115,6 +124,8 @@ impl JwksSource {
             max_keys,
             ttl,
             startup,
+            #[cfg(feature = "metrics")]
+            metric_labels,
         }
     }
 }
@@ -136,6 +147,8 @@ impl JwsVerifierFactory for JwksSource {
         let timer = self.timer.clone();
         let max_keys = self.max_keys;
         let ttl = self.ttl;
+        #[cfg(feature = "metrics")]
+        let metric_labels = self.metric_labels.clone();
         // SeedEmpty tolerates a failed initial fetch by seeding an empty keyset
         // (which misses on everything) and self-healing via cold-backoff retries.
         let fallback = match self.startup {
@@ -152,7 +165,9 @@ impl JwsVerifierFactory for JwksSource {
         };
 
         Box::pin(async move {
-            let refreshing = ScheduledRefreshVerifier::builder()
+            #[cfg(feature = "metrics")]
+            let factory_labels = metric_labels.clone();
+            let builder = ScheduledRefreshVerifier::builder()
                 .timer(timer)
                 .ttl(ttl)
                 .maybe_fallback(fallback)
@@ -161,6 +176,8 @@ impl JwsVerifierFactory for JwksSource {
                     let clock = clock.clone();
                     let uri = uri.clone();
                     let platform = platform.clone();
+                    #[cfg(feature = "metrics")]
+                    let factory_labels = factory_labels.clone();
                     Box::pin(async move {
                         let headers = HeaderMap::from_iter([(
                             ACCEPT,
@@ -191,12 +208,15 @@ impl JwsVerifierFactory for JwksSource {
                             &public_jwks,
                             platform.as_ref(),
                             dropped_unsupported,
+                            #[cfg(feature = "metrics")]
+                            &factory_labels,
                         )
                         .await
                     })
-                })
-                .build()
-                .await?;
+                });
+            #[cfg(feature = "metrics")]
+            let builder = builder.metric_labels(metric_labels);
+            let refreshing = builder.build().await?;
             Ok(Arc::new(RetryingVerifier::new(refreshing)) as Arc<dyn JwsVerifier>)
         })
     }
@@ -639,5 +659,44 @@ mod tests {
             assert_eq!(result.is_ok(), attempt == 2);
             assert_eq!(client.calls(), attempt + 1);
         }
+    }
+
+    #[cfg(feature = "metrics")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn metric_labels_are_applied_to_refresh_counters() {
+        let capture = crate::crypto::test_metrics::Capture::default();
+        let _guard = metrics::set_default_local_recorder(&capture);
+
+        let time = ManualTime::new(jiff::Timestamp::UNIX_EPOCH);
+        let client = SequenceClient::new([
+            (StatusCode::OK, jwks_with_kid("k1")),
+            (StatusCode::OK, jwks_with_kid("k2")),
+        ]);
+        let source = JwksSource::builder()
+            .http_client(client)
+            .clock(time.clone())
+            .timer(time.clone())
+            .metric_labels(vec![::metrics::Label::new("idp", "auth-jwks")])
+            .build();
+        let uri = EndpointUrl::try_from("https://as.example.com/jwks").unwrap();
+        let verifier = source
+            .build(Some(&uri), Arc::new(TestPlatform))
+            .await
+            .unwrap();
+
+        time.advance_monotonic(Duration::from_hours(1)).unwrap();
+        verify_kid(verifier.as_ref(), Some("k2")).await.unwrap();
+
+        assert_eq!(
+            capture.count(
+                "huskarl.crypto.refresh",
+                &[
+                    ("idp", "auth-jwks"),
+                    ("trigger", "read"),
+                    ("outcome", "success"),
+                ],
+            ),
+            1
+        );
     }
 }

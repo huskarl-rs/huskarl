@@ -101,10 +101,12 @@ impl<V: JwsVerifier + 'static> ScheduledRefreshVerifier<V> {
         /// Acts as a hard ceiling on refresh frequency for abuse prevention.
         #[builder(default = Duration::from_mins(1))]
         min_refresh_interval: Duration,
-        /// Optional stable source label for `huskarl.crypto.refresh` counters.
-        /// Emits counters only with the `metrics` feature enabled.
+        /// Extra labels applied to this verifier's refresh and cold-start metrics.
+        ///
         /// See [refresh metrics](crate::crypto#refresh-metrics) for labels and outcomes.
-        metrics_name: Option<String>,
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
         /// Backoff floor while cold (no keyset has loaded), escalating up to
         /// `failure_backoff`.
         #[builder(default = Duration::from_millis(250))]
@@ -120,21 +122,21 @@ impl<V: JwsVerifier + 'static> ScheduledRefreshVerifier<V> {
         )]
         timer: Arc<dyn Timer>,
     ) -> Result<Self, Error> {
-        let inner = ScheduledRefreshable::builder()
+        let builder = ScheduledRefreshable::builder()
             .timer(timer)
             .factory(factory)
             .ttl(ttl)
             .failure_backoff(failure_backoff)
             .min_refresh_interval(min_refresh_interval)
-            .maybe_metrics_name(metrics_name)
             .cold_backoff(cold_backoff)
-            .maybe_fallback(fallback)
-            .build()
-            .await?;
+            .maybe_fallback(fallback);
+        #[cfg(feature = "metrics")]
+        let builder = builder.metric_labels(metric_labels.clone());
+        let inner = builder.build().await?;
         // Report a seeded-empty cold start until the first fetch succeeds.
         #[cfg(feature = "metrics")]
         if inner.is_cold() {
-            ::metrics::counter!("huskarl.jws.cold_start").increment(1);
+            ::metrics::counter!("huskarl.jws.cold_start", metric_labels).increment(1);
         }
         #[cfg(feature = "tracing")]
         if inner.is_cold() {

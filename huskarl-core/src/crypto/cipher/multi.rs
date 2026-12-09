@@ -43,8 +43,8 @@ use crate::{
 # Observability
 
 Each entry can carry its own
-[`MetricsAeadDecryptor`](crate::crypto::cipher::MetricsAeadDecryptor) with a
-per-key `name` — see its
+[`MetricsAeadDecryptor`](crate::crypto::cipher::MetricsAeadDecryptor) with
+per-key `metric_labels` — see its
 [per-key rotation metrics](crate::crypto::cipher::MetricsAeadDecryptor#per-key-rotation-metrics)
 example.
 "

@@ -52,25 +52,25 @@ fn alg_label(alg: &str) -> &'static str {
 /// each verification attempt and a `huskarl.jws.refresh` counter for each
 /// refresh attempt.
 ///
-/// `name` is a label on every counter, distinguishing multiple wrapped verifiers
-/// — typically the issuer URL or JWKS URI.
+/// Optional `metric_labels` are attached to every counter to distinguish
+/// multiple wrapped verifiers.
 ///
 /// # Labels
 ///
 /// `huskarl.jws.verify`:
 ///
-/// | Label     | Values                                                                       | Description                              |
-/// |-----------|------------------------------------------------------------------------------|------------------------------------------|
-/// | `name`    | user-provided                                                                | Identifies this verifier instance        |
-/// | `alg`     | registered JWS alg (`RS256`, `ES256`, …) or `other`                          | Algorithm from the JWS header            |
-/// | `outcome` | `success`, `no_matching_key`, `ambiguous_key`, `signature_mismatch`, `error` | Verification result                      |
+/// | Label     | Values                                                                                                                  | Description                              |
+/// |-----------|-------------------------------------------------------------------------------------------------------------------------|------------------------------------------|
+/// | `alg`     | registered JWS alg (`RS256`, `ES256`, …) or `other`                                                                     | Algorithm from the JWS header            |
+/// | `outcome` | `success`, `no_matching_key`, `keys_unavailable`, `ambiguous_key`, `malformed_signature`, `signature_mismatch`, `error` | Verification result                      |
 ///
 /// `huskarl.jws.refresh`:
 ///
 /// | Label     | Values                       | Description                       |
 /// |-----------|------------------------------|-----------------------------------|
-/// | `name`    | user-provided                | Identifies this verifier instance |
 /// | `outcome` | `refreshed`, `not_refreshed` | Refresh result                    |
+///
+/// Any configured `metric_labels` are appended to both counters.
 ///
 /// `no_matching_key` and `signature_mismatch` are worth monitoring — elevated
 /// rates may indicate key rotation in progress or an attack, as is a spike in
@@ -88,14 +88,14 @@ fn alg_label(alg: &str) -> &'static str {
 /// # let my_verifier = (); // your inner `JwsVerifier`
 /// let verifier = MetricsJwsVerifier::builder()
 ///     .inner(my_verifier)
-///     .name("https://auth.example.com")
+///     .metric_labels(vec![metrics::Label::new("idp", "auth")])
 ///     .build();
 /// # let _ = verifier;
 /// ```
 #[derive(Debug)]
 pub struct MetricsJwsVerifier<V> {
     inner: V,
-    name: String,
+    metric_labels: Vec<::metrics::Label>,
 }
 
 #[bon::bon]
@@ -105,11 +105,14 @@ impl<V> MetricsJwsVerifier<V> {
     pub fn new(
         /// JWS verifier to instrument.
         inner: V,
-        /// Stable metric-label value identifying this verifier.
-        #[builder(into)]
-        name: String,
+        /// Extra labels applied to this verifier's metrics.
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Self {
-        Self { inner, name }
+        Self {
+            inner,
+            metric_labels,
+        }
     }
 }
 
@@ -153,19 +156,25 @@ impl<V: JwsVerifier> JwsVerifier for MetricsJwsVerifier<V> {
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 operation = "huskarl.jws.verify",
-                name = self.name.as_str(),
                 alg,
                 outcome,
                 "Operation counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.jws.verify",
-                "name" => self.name.clone(),
-                "alg" => alg,
-                "outcome" => outcome,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.jws.verify",
+                    "alg" => alg,
+                    "outcome" => outcome,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 2);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("alg", alg));
+                labels.push(::metrics::Label::new("outcome", outcome));
+                ::metrics::counter!("huskarl.jws.verify", labels).increment(1);
+            }
 
             result
         })
@@ -184,17 +193,22 @@ impl<V: JwsVerifier> JwsVerifier for MetricsJwsVerifier<V> {
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 operation = "huskarl.jws.refresh",
-                name = self.name.as_str(),
                 outcome,
                 "Operation counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.jws.refresh",
-                "name" => self.name.clone(),
-                "outcome" => outcome,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.jws.refresh",
+                    "outcome" => outcome,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("outcome", outcome));
+                ::metrics::counter!("huskarl.jws.refresh", labels).increment(1);
+            }
 
             refreshed
         })

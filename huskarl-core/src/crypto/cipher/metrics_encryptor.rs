@@ -28,16 +28,16 @@ use crate::{
 ///
 /// | Label     | Values                            | Description                        |
 /// |-----------|-----------------------------------|------------------------------------|
-/// | `name`    | user-provided                     | Identifies this encryptor instance |
 /// | `kid`     | registered key ID, or `(none)`    | Key the selection resolved to      |
 ///
 /// `huskarl.aead.encrypt`:
 ///
 /// | Label     | Values                            | Description                        |
 /// |-----------|-----------------------------------|------------------------------------|
-/// | `name`    | user-provided                     | Identifies this encryptor instance |
 /// | `kid`     | registered key ID, or `(none)`    | Key that performed the encryption  |
 /// | `outcome` | `success`, `error`                | Encryption result                  |
+///
+/// Any configured `metric_labels` are appended to both counters.
 ///
 /// The `kid` names a key you registered, so its cardinality is bounded by
 /// your keyset — unlike the wire-supplied [`CipherMatch`] values kept off
@@ -58,7 +58,7 @@ use crate::{
 /// let sealer = AeadV1Sealer::new(
 ///     MetricsAeadEncryptorSelector::builder()
 ///         .inner(my_cipher)
-///         .name("session-cookie")
+///         .metric_labels(vec![metrics::Label::new("purpose", "session-cookie")])
 ///         .build(),
 /// );
 /// # let _ = sealer;
@@ -66,24 +66,24 @@ use crate::{
 #[derive(Debug)]
 pub struct MetricsAeadEncryptorSelector<S> {
     inner: S,
-    name: Arc<str>,
+    metric_labels: Arc<[::metrics::Label]>,
 }
 
 #[bon::bon]
 impl<S> MetricsAeadEncryptorSelector<S> {
     /// Creates a new [`MetricsAeadEncryptorSelector`].
-    ///
-    /// `name` is included as a label on every counter to distinguish this
-    /// encryptor from others. Typically set to the purpose of the key.
     #[builder]
     pub fn new(
         /// Encryptor selector to instrument.
         inner: S,
-        /// Stable metric-label value identifying this selector.
-        #[builder(into)]
-        name: Arc<str>,
+        /// Extra labels applied to this selector's metrics.
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Self {
-        Self { inner, name }
+        Self {
+            inner,
+            metric_labels: Arc::from(metric_labels),
+        }
     }
 }
 
@@ -108,21 +108,26 @@ impl<S: AeadEncryptorSelector> AeadEncryptorSelector for MetricsAeadEncryptorSel
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 operation = "huskarl.aead.select",
-                name = self.name.as_ref(),
                 kid = kid.as_str(),
                 "Operation counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.aead.select",
-                "name" => self.name.to_string(),
-                "kid" => kid,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.aead.select",
+                    "kid" => kid,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("kid", kid));
+                ::metrics::counter!("huskarl.aead.select", labels).increment(1);
+            }
 
             Arc::new(MetricsAeadEncryptor {
                 inner: snapshot,
-                name: Arc::clone(&self.name),
+                metric_labels: Arc::clone(&self.metric_labels),
             }) as Arc<dyn AeadEncryptor>
         })
     }
@@ -163,7 +168,7 @@ fn kid_label(snapshot: &dyn AeadEncryptor) -> String {
 #[derive(Debug)]
 struct MetricsAeadEncryptor {
     inner: Arc<dyn AeadEncryptor>,
-    name: Arc<str>,
+    metric_labels: Arc<[::metrics::Label]>,
 }
 
 impl AeadEncryptor for MetricsAeadEncryptor {
@@ -189,19 +194,25 @@ impl AeadEncryptor for MetricsAeadEncryptor {
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 operation = "huskarl.aead.encrypt",
-                name = self.name.as_ref(),
                 kid = kid.as_str(),
                 outcome,
                 "Operation counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.aead.encrypt",
-                "name" => self.name.to_string(),
-                "kid" => kid,
-                "outcome" => outcome,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.aead.encrypt",
+                    "kid" => kid,
+                    "outcome" => outcome,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 2);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("kid", kid));
+                labels.push(::metrics::Label::new("outcome", outcome));
+                ::metrics::counter!("huskarl.aead.encrypt", labels).increment(1);
+            }
 
             result
         })
@@ -257,7 +268,7 @@ mod tests {
             .inner(MockKey {
                 inner: Arc::new(MockEncryptor),
             })
-            .name("test")
+            .metric_labels(vec![::metrics::Label::new("purpose", "test")])
             .build();
 
         let snapshot = selector.select_encryptor().await;

@@ -207,15 +207,19 @@ impl UserInfoClient {
         /// verifier.
         #[builder(default)]
         require_signed_response: bool,
+        /// Extra labels applied to metrics emitted by the default JWKS source.
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Result<Self, Error> {
         let jws_verifier_factory = jwks_http_client
             .map(|http_client| {
-                Arc::new(
-                    JwksSource::builder()
-                        .http_client(http_client)
-                        .clock(clock.clone())
-                        .build(),
-                ) as Arc<dyn JwsVerifierFactory>
+                let builder = JwksSource::builder()
+                    .http_client(http_client)
+                    .clock(clock.clone());
+                #[cfg(feature = "metrics")]
+                let builder = builder.metric_labels(metric_labels);
+                Arc::new(builder.build()) as Arc<dyn JwsVerifierFactory>
             })
             .or(jws_verifier_factory);
         #[cfg(feature = "default-jws-verifier-platform")]

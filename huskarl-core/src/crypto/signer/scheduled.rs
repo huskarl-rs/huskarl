@@ -102,10 +102,12 @@ impl<S: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshSigner<S> {
         /// Minimum time between any two refresh attempts, regardless of outcome.
         #[builder(default = Duration::from_mins(1))]
         min_refresh_interval: Duration,
-        /// Optional stable source label for `huskarl.crypto.refresh` counters.
-        /// Emits counters only with the `metrics` feature enabled.
+        /// Extra labels applied to this signer's refresh metrics.
+        ///
         /// See [refresh metrics](crate::crypto#refresh-metrics) for labels and outcomes.
-        metrics_name: Option<String>,
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
         /// Timer used for refresh scheduling.
         #[builder(
             default = Arc::<PlatformTimer>::default(),
@@ -113,15 +115,15 @@ impl<S: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshSigner<S> {
         )]
         timer: Arc<dyn Timer>,
     ) -> Result<Self, Error> {
-        let inner = ScheduledRefreshable::builder()
+        let builder = ScheduledRefreshable::builder()
             .timer(timer)
             .factory(factory)
             .ttl(ttl)
             .failure_backoff(failure_backoff)
-            .min_refresh_interval(min_refresh_interval)
-            .maybe_metrics_name(metrics_name)
-            .build()
-            .await?;
+            .min_refresh_interval(min_refresh_interval);
+        #[cfg(feature = "metrics")]
+        let builder = builder.metric_labels(metric_labels);
+        let inner = builder.build().await?;
         Ok(Self {
             inner: Arc::new(inner),
         })

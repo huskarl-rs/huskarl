@@ -195,6 +195,7 @@ async fn resolve_jws_verifier(
     jwks_uri: Option<&EndpointUrl>,
     oidc: Option<bool>,
     response_mode: Option<ResponseMode>,
+    #[cfg(feature = "metrics")] metric_labels: Vec<::metrics::Label>,
 ) -> Result<Option<Arc<dyn JwsVerifier>>, Error> {
     let require_platform = |platform: Option<Arc<dyn JwsVerifierPlatform>>| {
         platform.ok_or_else(|| {
@@ -232,12 +233,14 @@ async fn resolve_jws_verifier(
     } else {
         JwksStartup::SeedEmpty
     };
-    let default = JwksSource::builder()
+    let builder = JwksSource::builder()
         .clock(clock)
         .timer(timer)
         .http_client(Arc::clone(http_client))
-        .startup(startup)
-        .build();
+        .startup(startup);
+    #[cfg(feature = "metrics")]
+    let builder = builder.metric_labels(metric_labels);
+    let default = builder.build();
     Ok(Some(default.build(jwks_uri, platform).await?))
 }
 
@@ -509,6 +512,8 @@ impl AuthorizationCodeGrant {
             jwks_uri.as_ref(),
             oidc,
             response_mode,
+            #[cfg(feature = "metrics")]
+            metric_labels.clone(),
         )
         .await?;
 

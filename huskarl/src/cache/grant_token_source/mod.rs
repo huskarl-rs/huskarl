@@ -442,8 +442,12 @@ impl<G: OAuth2ExchangeGrant, S: RefreshTokenStore> GrantTokenSource<G, S> {
             "Token acquisition classified"
         );
         #[cfg(feature = "metrics")]
-        {
-            let mut labels = self.metric_labels.clone();
+        if self.metric_labels.is_empty() {
+            ::metrics::counter!("huskarl.token.acquire", "outcome" => outcome.as_str())
+                .increment(1);
+        } else {
+            let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+            labels.extend(self.metric_labels.iter().cloned());
             labels.push(::metrics::Label::new("outcome", outcome.as_str()));
             ::metrics::counter!("huskarl.token.acquire", labels).increment(1);
         }

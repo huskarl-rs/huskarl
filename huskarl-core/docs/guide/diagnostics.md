@@ -37,11 +37,10 @@ Resource-server validation reports successful validation and absent tokens at TR
 and rejected requests at DEBUG. Events inherit the caller's current application span.
 
 Huskarl does not directly record token values, private key material,
-secret-manager values, or request URL paths and query strings. Key IDs, metric
-wrapper names, hostnames, and grant-type identifiers may appear verbatim. Choose
-identifiers without sensitive data: a metric wrapper name containing a URL will
-include its path and query string in traces. Arbitrary extra metric labels are
-not copied into traces. Configure application and dependency logging separately.
+secret-manager values, or request URL paths and query strings. Key IDs,
+hostnames, and grant-type identifiers may appear verbatim. Arbitrary extra
+metric labels are not copied into traces. Configure application and dependency
+logging separately.
 
 The `huskarl-reqwest`, `huskarl-redis`, and `huskarl-google-cloud` adapters also
 have optional `tracing` features that forward to core. Enable each adapter's

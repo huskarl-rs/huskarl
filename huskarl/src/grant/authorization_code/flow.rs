@@ -402,8 +402,12 @@ impl AuthorizationCodeGrant {
                 "Authorization completion finished"
             );
             #[cfg(feature = "metrics")]
-            {
-                let mut labels = self.metric_labels.clone();
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!("huskarl.grant.complete", "outcome" => outcome.as_str())
+                    .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+                labels.extend(self.metric_labels.iter().cloned());
                 labels.push(::metrics::Label::new("outcome", outcome.as_str()));
                 ::metrics::counter!("huskarl.grant.complete", labels).increment(1);
             }
@@ -509,6 +513,8 @@ impl AuthorizationCodeGrant {
             #[cfg(feature = "experimental-oidc-key-binding")]
             let validator =
                 validator.openid_bound_key_requested(pending_state.openid_bound_key_requested);
+            #[cfg(feature = "metrics")]
+            let validator = validator.metric_labels(self.metric_labels.clone());
             let validator = validator
                 .verifier(verifier)
                 .issuer(issuer)

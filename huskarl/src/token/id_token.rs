@@ -246,20 +246,36 @@ pub struct IdTokenValidator {
     #[builder(default)]
     #[cfg(feature = "experimental-oidc-key-binding")]
     openid_bound_key_requested: bool,
+    /// Extra labels applied to this validator's metrics.
+    #[cfg(feature = "metrics")]
+    #[builder(default)]
+    metric_labels: Vec<::metrics::Label>,
 }
 
 impl IdTokenValidator {
     #[cfg(any(feature = "metrics", feature = "tracing"))]
-    fn observe_validation(result: &Result<ValidatedJwt<IdTokenClaims>, IdTokenValidationError>) {
+    fn observe_validation(
+        &self,
+        result: &Result<ValidatedJwt<IdTokenClaims>, IdTokenValidationError>,
+    ) {
         #[cfg(feature = "metrics")]
         {
             let outcome = match result {
                 Ok(_) => IdTokenOutcome::Success,
                 Err(error) => error.outcome(),
             };
-            ::metrics::counter!("huskarl.id_token.validate", "outcome" => outcome.as_str())
-                .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!("huskarl.id_token.validate", "outcome" => outcome.as_str())
+                    .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("outcome", outcome.as_str()));
+                ::metrics::counter!("huskarl.id_token.validate", labels).increment(1);
+            }
         }
+        #[cfg(not(feature = "metrics"))]
+        let _ = self;
         #[cfg(feature = "tracing")]
         match result {
             Ok(_) => tracing::debug!(outcome = "success", "ID-token validation completed"),
@@ -315,7 +331,7 @@ impl IdTokenValidator {
     ) -> Result<ValidatedJwt<IdTokenClaims>, IdTokenValidationError> {
         let result = self.validate_refresh_inner(id_token, original).await;
         #[cfg(any(feature = "metrics", feature = "tracing"))]
-        Self::observe_validation(&result);
+        self.observe_validation(&result);
         result
     }
 
@@ -395,7 +411,7 @@ impl IdTokenValidator {
     ) -> Result<ValidatedJwt<IdTokenClaims>, IdTokenValidationError> {
         let result = self.validate_inner(id_token, expected_nonce, now).await;
         #[cfg(any(feature = "metrics", feature = "tracing"))]
-        Self::observe_validation(&result);
+        self.observe_validation(&result);
         result
     }
 

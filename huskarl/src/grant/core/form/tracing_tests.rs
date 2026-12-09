@@ -423,6 +423,7 @@ async fn counter_traces_preserve_http_dimensions_without_request_secrets() {
                     headers: http::HeaderMap::new(),
                     body: Bytes::from_static(b"secret-response"),
                 }))
+                .metric_labels(vec![::metrics::Label::new("client", "secret-label")])
                 .build();
             client
                 .execute(
@@ -456,6 +457,7 @@ async fn counter_traces_preserve_http_dimensions_without_request_secrets() {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
     assert!(!text.contains("secret-"), "{text}");
+    assert!(!text.contains("client="), "{text}");
 }
 
 #[cfg(feature = "metrics")]
@@ -496,7 +498,7 @@ async fn counter_traces_preserve_verifier_failure_classification() {
     async {
         let verifier = MetricsJwsVerifier::builder()
             .inner(Unavailable)
-            .name("issuer-42")
+            .metric_labels(vec![::metrics::Label::new("issuer", "secret-label")])
             .build();
         let key_match = KeyMatch::builder()
             .alg("ES256")
@@ -517,7 +519,6 @@ async fn counter_traces_preserve_verifier_failure_classification() {
     for expected in [
         "huskarl.jws.verify",
         "huskarl.jws.refresh",
-        "name=\"issuer-42\"",
         "alg=\"ES256\"",
         "outcome=\"keys_unavailable\"",
         "outcome=\"not_refreshed\"",
@@ -525,6 +526,7 @@ async fn counter_traces_preserve_verifier_failure_classification() {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
     assert!(!text.contains("secret-"), "{text}");
+    assert!(!text.contains("issuer="), "{text}");
 }
 
 #[cfg(feature = "metrics")]
@@ -554,12 +556,12 @@ async fn counter_traces_attribute_aead_to_the_selected_key_without_payloads() {
         let key = huskarl_crypto_native::aead::AesGcmKey::from_jwk(jwk).unwrap();
         let selector = MetricsAeadEncryptorSelector::builder()
             .inner(key)
-            .name("sessions-42")
+            .metric_labels(vec![::metrics::Label::new("purpose", "secret-label")])
             .build();
         let snapshot = selector.select_encryptor().await;
         let decryptor = MetricsAeadDecryptor::builder()
             .inner(selector)
-            .name("sessions-42")
+            .metric_labels(vec![::metrics::Label::new("purpose", "secret-label")])
             .build();
         for _ in 0..2 {
             let encrypted = snapshot
@@ -601,7 +603,6 @@ async fn counter_traces_attribute_aead_to_the_selected_key_without_payloads() {
     for expected in [
         "huskarl.aead.decrypt",
         "huskarl.aead.refresh",
-        "name=\"sessions-42\"",
         "kid=\"key-2026-42\"",
         "outcome=\"success\"",
         "outcome=\"error\"",
@@ -610,6 +611,7 @@ async fn counter_traces_attribute_aead_to_the_selected_key_without_payloads() {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
     assert!(!text.contains("secret-"), "{text}");
+    assert!(!text.contains("purpose="), "{text}");
 }
 
 #[cfg(feature = "metrics")]

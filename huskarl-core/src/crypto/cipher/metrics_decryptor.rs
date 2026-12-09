@@ -10,10 +10,9 @@ use crate::{
 /// for each decryption attempt and a `huskarl.aead.refresh` counter for each
 /// refresh attempt.
 ///
-/// Wrap your decryptor with this type to instrument AEAD decryptions. The
-/// `name` parameter is included as a label on every counter, allowing metrics
-/// from multiple wrapped decryptors to be distinguished — typically set to
-/// the purpose of the key (e.g. `"session-cookie"`).
+/// Wrap your decryptor with this type to instrument AEAD decryptions. Optional
+/// `metric_labels` are attached to every counter to distinguish multiple
+/// wrapped decryptors.
 ///
 /// # Labels
 ///
@@ -21,15 +20,15 @@ use crate::{
 ///
 /// | Label     | Values                                 | Description                        |
 /// |-----------|----------------------------------------|------------------------------------|
-/// | `name`    | user-provided                          | Identifies this decryptor instance |
 /// | `outcome` | `success`, `no_matching_key`, `error`  | Decryption result                  |
 ///
 /// `huskarl.aead.refresh`:
 ///
 /// | Label     | Values                         | Description                        |
 /// |-----------|--------------------------------|------------------------------------|
-/// | `name`    | user-provided                  | Identifies this decryptor instance |
 /// | `outcome` | `refreshed`, `not_refreshed`   | Refresh result                     |
+///
+/// Any configured `metric_labels` are appended to both counters.
 ///
 /// `no_matching_key` and `error` are particularly useful for security
 /// monitoring — elevated rates may indicate key rotation in progress or
@@ -48,10 +47,10 @@ use crate::{
 /// # Per-key rotation metrics
 ///
 /// Each [`MultiKeyDecryptor`](crate::crypto::cipher::MultiKeyDecryptor) entry
-/// can carry its own wrapper with a per-key `name`. The `success` series shows
-/// which key opens live traffic — when the retired key's successes reach zero,
-/// it is safe to remove. Try-all probing records an `error` on each wrong key,
-/// so only `success` is a clean per-key signal.
+/// can carry its own wrapper with per-key `metric_labels`. The `success` series
+/// shows which key opens live traffic — when the retired key's successes reach
+/// zero, it is safe to remove. Try-all probing records an `error` on each wrong
+/// key, so only `success` is a clean per-key signal.
 ///
 /// ```rust,no_run
 /// # use std::sync::Arc;
@@ -62,13 +61,13 @@ use crate::{
 ///     Arc::new(
 ///         MetricsAeadDecryptor::builder()
 ///             .inner(current_key)
-///             .name("session-cookie/2026-07")
+///             .metric_labels(vec![metrics::Label::new("key", "session-cookie/2026-07")])
 ///             .build(),
 ///     ),
 ///     Arc::new(
 ///         MetricsAeadDecryptor::builder()
 ///             .inner(retired_key)
-///             .name("session-cookie/2026-01")
+///             .metric_labels(vec![metrics::Label::new("key", "session-cookie/2026-01")])
 ///             .build(),
 ///     ),
 /// ]);
@@ -82,31 +81,31 @@ use crate::{
 /// # let my_decryptor = (); // your inner `AeadDecryptor`
 /// let decryptor = MetricsAeadDecryptor::builder()
 ///     .inner(my_decryptor)
-///     .name("session-cookie")
+///     .metric_labels(vec![metrics::Label::new("purpose", "session-cookie")])
 ///     .build();
 /// # let _ = decryptor;
 /// ```
 #[derive(Debug)]
 pub struct MetricsAeadDecryptor<D> {
     inner: D,
-    name: String,
+    metric_labels: Vec<::metrics::Label>,
 }
 
 #[bon::bon]
 impl<D> MetricsAeadDecryptor<D> {
     /// Creates a new [`MetricsAeadDecryptor`].
-    ///
-    /// `name` is included as a label on every counter to distinguish this
-    /// decryptor from others. Typically set to the purpose of the key.
     #[builder]
     pub fn new(
         /// Decryptor to instrument.
         inner: D,
-        /// Stable metric-label value identifying this decryptor.
-        #[builder(into)]
-        name: String,
+        /// Extra labels applied to this decryptor's metrics.
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Self {
-        Self { inner, name }
+        Self {
+            inner,
+            metric_labels,
+        }
     }
 }
 
@@ -150,17 +149,22 @@ impl<D: AeadDecryptor> AeadDecryptor for MetricsAeadDecryptor<D> {
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 operation = "huskarl.aead.decrypt",
-                name = self.name.as_str(),
                 outcome,
                 "Operation counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.aead.decrypt",
-                "name" => self.name.clone(),
-                "outcome" => outcome,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.aead.decrypt",
+                    "outcome" => outcome,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("outcome", outcome));
+                ::metrics::counter!("huskarl.aead.decrypt", labels).increment(1);
+            }
 
             result
         })
@@ -179,17 +183,22 @@ impl<D: AeadDecryptor> AeadDecryptor for MetricsAeadDecryptor<D> {
             #[cfg(feature = "tracing")]
             tracing::trace!(
                 operation = "huskarl.aead.refresh",
-                name = self.name.as_str(),
                 outcome,
                 "Operation counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.aead.refresh",
-                "name" => self.name.clone(),
-                "outcome" => outcome,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.aead.refresh",
+                    "outcome" => outcome,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 1);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("outcome", outcome));
+                ::metrics::counter!("huskarl.aead.refresh", labels).increment(1);
+            }
 
             refreshed
         })

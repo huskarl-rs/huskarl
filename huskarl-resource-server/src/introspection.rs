@@ -55,11 +55,17 @@ impl<S: token_introspection_builder::State> TokenIntrospectionBuilder<S> {
     pub fn jwks_source(
         self,
         http_client: impl HttpClient + 'static,
-    ) -> TokenIntrospectionBuilder<token_introspection_builder::SetJwsVerifierFactory<S>>
+    ) -> TokenIntrospectionBuilder<
+        token_introspection_builder::SetJwsVerifierFactory<
+            token_introspection_builder::SetJwksHttpClient<S>,
+        >,
+    >
     where
         S::JwsVerifierFactory: token_introspection_builder::IsUnset,
+        S::JwksHttpClient: token_introspection_builder::IsUnset,
     {
-        self.jws_verifier_factory(JwksSource::builder().http_client(http_client).build())
+        self.jwks_http_client_internal(Arc::new(http_client) as Arc<dyn HttpClient>)
+            .maybe_jws_verifier_factory_internal(None::<Arc<dyn JwsVerifierFactory>>)
     }
 
     /// _**Optional** ([Some](Self::jws_verifier_factory()) / [Option](Self::maybe_jws_verifier_factory()) setters)._
@@ -121,6 +127,9 @@ impl TokenIntrospection {
         /// Required by the default JWKS source. Custom factories may supply
         /// their own keys and omit this URI.
         jwks_uri: Option<EndpointUrl>,
+        #[builder(setters(name = "jwks_http_client_internal", vis = ""))] jwks_http_client: Option<
+            Arc<dyn HttpClient>,
+        >,
         /// JWS verifier factory for RFC 9701 JWT response validation.
         ///
         /// When provided, a [`JwtValidator`] is built that validates
@@ -156,7 +165,21 @@ impl TokenIntrospection {
         /// [`DEFAULT_CLOCK_LEEWAY`](crate::core::jwt::validator::DEFAULT_CLOCK_LEEWAY).
         #[builder(default = crate::core::jwt::validator::DEFAULT_CLOCK_LEEWAY)]
         clock_leeway: crate::core::platform::Duration,
+        /// Extra labels applied to metrics emitted by the default JWKS source.
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Result<Self, Error> {
+        let jws_verifier_factory = jwks_http_client
+            .map(|http_client| {
+                let builder = JwksSource::builder()
+                    .http_client(http_client)
+                    .clock(clock.clone());
+                #[cfg(feature = "metrics")]
+                let builder = builder.metric_labels(metric_labels);
+                Arc::new(builder.build()) as Arc<dyn JwsVerifierFactory>
+            })
+            .or(jws_verifier_factory);
         #[cfg(feature = "default-jws-verifier-platform")]
         let jws_verifier_platform = Some(jws_verifier_platform);
 

@@ -16,18 +16,18 @@
 //!
 //! # Refresh metrics
 //!
-//! [`signer::ScheduledRefreshSigner`], [`verifier::ScheduledRefreshVerifier`],
-//! and [`cipher::ScheduledRefreshCipher`] accept an optional `metrics_name` on
-//! their builders. With the `metrics` feature enabled, named sources emit the
-//! `huskarl.crypto.refresh` counter. Without that feature the setting is inert;
-//! unnamed sources emit no refresh counters. Names must come from bounded
+//! With the `metrics` feature enabled, [`signer::ScheduledRefreshSigner`],
+//! [`verifier::ScheduledRefreshVerifier`], [`cipher::ScheduledRefreshCipher`],
+//! and [`crate::jwk::JwksSource`] emit the `huskarl.crypto.refresh` counter on
+//! refresh activity. Each builder accepts optional `metric_labels` (extra
+//! `metrics::Label` values attached to every emitted counter) so callers can
+//! distinguish multiple sources. Label values must come from bounded
 //! application configuration, never request headers.
 //!
-//! Each counter has three labels:
+//! Each counter has two built-in labels, plus any configured `metric_labels`:
 //!
 //! | Label | Values |
 //! | --- | --- |
-//! | `name` | The configured source name |
 //! | `trigger` | `read` (use of the source), `stale` (manual staleness poll), `miss` (key-miss or cold-start recovery), `forced` (explicit refresh) |
 //! | `outcome` | Defined below |
 //!
@@ -45,6 +45,10 @@
 //! policy pre-check, so `in_flight` does not count every concurrent read.
 //! Forced refreshes bypass policy and report `success`, `failure`, or `adopted`.
 //! Only `success` and `failure` count completed factory reloads.
+//!
+//! On [`verifier::ScheduledRefreshVerifier`] and [`crate::jwk::JwksSource`],
+//! `metric_labels` are also attached to `huskarl.jws.cold_start` and
+//! `huskarl.jws.jwks_key_skipped`.
 
 pub mod cipher;
 pub(crate) mod refreshable;
@@ -79,5 +83,88 @@ pub(crate) fn kid_match_strength(
             (requested == registered).then_some(KeyMatchStrength::ByKeyId)
         }
         _ => Some(KeyMatchStrength::ByAlgorithm),
+    }
+}
+
+#[cfg(all(test, feature = "metrics"))]
+pub(crate) mod test_metrics {
+    use std::{
+        collections::HashMap,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
+
+    use metrics::{
+        Counter, CounterFn, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString, Unit,
+    };
+
+    #[derive(Default)]
+    struct Count(AtomicU64);
+
+    impl CounterFn for Count {
+        fn increment(&self, value: u64) {
+            self.0.fetch_add(value, Ordering::SeqCst);
+        }
+
+        fn absolute(&self, value: u64) {
+            self.0.fetch_max(value, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Capture(Mutex<HashMap<Key, Arc<Count>>>);
+
+    impl Recorder for Capture {
+        fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+
+        fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
+            Counter::from_arc(
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entry(key.clone())
+                    .or_default()
+                    .clone(),
+            )
+        }
+
+        fn register_gauge(&self, _: &Key, _: &Metadata<'_>) -> Gauge {
+            Gauge::noop()
+        }
+
+        fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram {
+            Histogram::noop()
+        }
+    }
+
+    impl Capture {
+        pub(crate) fn count(&self, metric: &str, labels: &[(&str, &str)]) -> u64 {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(key, _)| {
+                    key.name() == metric
+                        && labels.iter().all(|(name, value)| {
+                            key.labels()
+                                .any(|l| l.key() == *name && l.value() == *value)
+                        })
+                })
+                .map(|(_, count)| count.0.load(Ordering::SeqCst))
+                .sum()
+        }
+
+        pub(crate) fn total(&self) -> u64 {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .map(|count| count.0.load(Ordering::SeqCst))
+                .sum()
+        }
     }
 }
