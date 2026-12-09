@@ -132,7 +132,14 @@ impl MultiKeyVerifier {
         jwks: &PublicJwks,
         platform: &dyn JwsVerifierPlatform,
     ) -> Result<Self, Error> {
-        Self::from_jwks_with_dropped(jwks, platform, 0).await
+        Self::from_jwks_with_dropped(
+            jwks,
+            platform,
+            0,
+            #[cfg(feature = "metrics")]
+            &[],
+        )
+        .await
     }
 
     /// Builds a `MultiKeyVerifier` from a `PublicJwks`, counting keys dropped
@@ -142,10 +149,16 @@ impl MultiKeyVerifier {
         jwks: &PublicJwks,
         platform: &dyn JwsVerifierPlatform,
         dropped_unsupported: usize,
+        #[cfg(feature = "metrics")] metric_labels: &[::metrics::Label],
     ) -> Result<Self, Error> {
         if jwks.keys.is_empty() {
             return if dropped_unsupported > 0 {
-                record_skipped_keys(dropped_unsupported, 0);
+                record_skipped_keys(
+                    dropped_unsupported,
+                    0,
+                    #[cfg(feature = "metrics")]
+                    metric_labels,
+                );
                 Err(MultiVerifierError::NoSupportedKeys {
                     unsupported: dropped_unsupported,
                     invalid: 0,
@@ -198,7 +211,12 @@ impl MultiKeyVerifier {
             }
         }
 
-        record_skipped_keys(unsupported, invalid);
+        record_skipped_keys(
+            unsupported,
+            invalid,
+            #[cfg(feature = "metrics")]
+            metric_labels,
+        );
 
         if verifiers.is_empty() {
             return Err(MultiVerifierError::NoSupportedKeys {
@@ -321,16 +339,36 @@ impl JwsVerifier for MultiKeyVerifier {
     }
 }
 
-fn record_skipped_keys(unsupported: usize, invalid: usize) {
+fn record_skipped_keys(
+    unsupported: usize,
+    invalid: usize,
+    #[cfg(feature = "metrics")] metric_labels: &[::metrics::Label],
+) {
     #[cfg(feature = "metrics")]
     {
         if unsupported > 0 {
-            ::metrics::counter!("huskarl.jws.jwks_key_skipped", "reason" => "unsupported")
-                .increment(u64::try_from(unsupported).unwrap_or(u64::MAX));
+            let count = u64::try_from(unsupported).unwrap_or(u64::MAX);
+            if metric_labels.is_empty() {
+                ::metrics::counter!("huskarl.jws.jwks_key_skipped", "reason" => "unsupported")
+                    .increment(count);
+            } else {
+                let mut labels = Vec::with_capacity(metric_labels.len() + 1);
+                labels.extend(metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("reason", "unsupported"));
+                ::metrics::counter!("huskarl.jws.jwks_key_skipped", labels).increment(count);
+            }
         }
         if invalid > 0 {
-            ::metrics::counter!("huskarl.jws.jwks_key_skipped", "reason" => "invalid")
-                .increment(u64::try_from(invalid).unwrap_or(u64::MAX));
+            let count = u64::try_from(invalid).unwrap_or(u64::MAX);
+            if metric_labels.is_empty() {
+                ::metrics::counter!("huskarl.jws.jwks_key_skipped", "reason" => "invalid")
+                    .increment(count);
+            } else {
+                let mut labels = Vec::with_capacity(metric_labels.len() + 1);
+                labels.extend(metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("reason", "invalid"));
+                ::metrics::counter!("huskarl.jws.jwks_key_skipped", labels).increment(count);
+            }
         }
     }
     #[cfg(not(feature = "metrics"))]
@@ -566,71 +604,11 @@ mod jwks_tests {
 
     #[cfg(feature = "metrics")]
     mod metrics_tests {
-        use std::{
-            collections::HashMap,
-            sync::{
-                Arc, Mutex,
-                atomic::{AtomicU64, Ordering},
-            },
-        };
-
-        use metrics::{
-            Counter, CounterFn, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString,
-            Unit,
-        };
-
         use super::*;
+        use crate::crypto::test_metrics::Capture;
 
-        #[derive(Default)]
-        struct Count(AtomicU64);
-        impl CounterFn for Count {
-            fn increment(&self, value: u64) {
-                self.0.fetch_add(value, Ordering::SeqCst);
-            }
-            fn absolute(&self, value: u64) {
-                self.0.fetch_max(value, Ordering::SeqCst);
-            }
-        }
-
-        #[derive(Default)]
-        struct Capture(Mutex<HashMap<Key, Arc<Count>>>);
-        impl Recorder for Capture {
-            fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-            fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-            fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-            fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
-                Counter::from_arc(
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .entry(key.clone())
-                        .or_default()
-                        .clone(),
-                )
-            }
-            fn register_gauge(&self, _: &Key, _: &Metadata<'_>) -> Gauge {
-                Gauge::noop()
-            }
-            fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram {
-                Histogram::noop()
-            }
-        }
-
-        impl Capture {
-            fn skipped(&self, reason: &str) -> u64 {
-                self.0
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(key, _)| {
-                        key.name() == "huskarl.jws.jwks_key_skipped"
-                            && key
-                                .labels()
-                                .any(|l| l.key() == "reason" && l.value() == reason)
-                    })
-                    .map(|(_, count)| count.0.load(Ordering::SeqCst))
-                    .sum()
-            }
+        fn skipped(capture: &Capture, reason: &str) -> u64 {
+            capture.count("huskarl.jws.jwks_key_skipped", &[("reason", reason)])
         }
 
         #[tokio::test(flavor = "current_thread")]
@@ -644,12 +622,12 @@ mod jwks_tests {
                 sample_jwk("invalid-2"),
                 sample_jwk("ok-1"),
             ]);
-            MultiKeyVerifier::from_jwks_with_dropped(&jwks, &KidRoutingPlatform, 1)
+            MultiKeyVerifier::from_jwks_with_dropped(&jwks, &KidRoutingPlatform, 1, &[])
                 .await
                 .unwrap();
 
-            assert_eq!(capture.skipped("unsupported"), 2);
-            assert_eq!(capture.skipped("invalid"), 2);
+            assert_eq!(skipped(&capture, "unsupported"), 2);
+            assert_eq!(skipped(&capture, "invalid"), 2);
         }
 
         #[tokio::test(flavor = "current_thread")]
@@ -661,6 +639,7 @@ mod jwks_tests {
                 &PublicJwks::new(vec![]),
                 &KidRoutingPlatform,
                 3,
+                &[],
             )
             .await
             .unwrap_err();
@@ -672,8 +651,8 @@ mod jwks_tests {
                 })
             ));
 
-            assert_eq!(capture.skipped("unsupported"), 3);
-            assert_eq!(capture.skipped("invalid"), 0);
+            assert_eq!(skipped(&capture, "unsupported"), 3);
+            assert_eq!(skipped(&capture, "invalid"), 0);
         }
     }
 }

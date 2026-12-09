@@ -124,64 +124,6 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static, S: introspection_valid
 
 #[bon::bon]
 impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator<Claims> {
-    /// Creates a validator using the platform clock.
-    ///
-    /// Use the builder to configure a custom clock.
-    ///
-    /// # Errors
-    /// Returns an error if the verifier factory cannot build a verifier.
-    #[allow(clippy::too_many_arguments)] // Preserve the published positional signature.
-    pub async fn new(
-        client_id: String,
-        issuer: Option<String>,
-        introspection_endpoint: EndpointUrl,
-        token_endpoint: Option<EndpointUrl>,
-        aud: ClaimCheck,
-        client_auth: Arc<dyn ClientAuthentication>,
-        request_jwt_response: bool,
-        http_client: Arc<dyn HttpClient>,
-        allowed_dpop_signing_algorithms: Option<Vec<String>>,
-        max_dpop_proof_age: Duration,
-        clock_leeway: Duration,
-        require_dpop: bool,
-        require_mtls: bool,
-        jwks_uri: Option<EndpointUrl>,
-        jws_verifier_platform: Arc<dyn JwsVerifierPlatform>,
-        dpop_nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
-        dpop_jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
-        jws_verifier_factory: Option<Arc<dyn JwsVerifierFactory>>,
-        token_header: HeaderName,
-        realm: Option<String>,
-        resource_metadata: Option<String>,
-    ) -> Result<Self, Error> {
-        // TODO(next breaking release): remove this positional compatibility constructor.
-        Self::new_with_clock(
-            client_id,
-            issuer,
-            introspection_endpoint,
-            token_endpoint,
-            aud,
-            client_auth,
-            request_jwt_response,
-            http_client,
-            allowed_dpop_signing_algorithms,
-            max_dpop_proof_age,
-            Arc::new(PlatformClock),
-            clock_leeway,
-            require_dpop,
-            require_mtls,
-            jwks_uri,
-            jws_verifier_platform,
-            dpop_nonce_checker,
-            dpop_jti_checker,
-            jws_verifier_factory,
-            token_header,
-            realm,
-            resource_metadata,
-        )
-        .await
-    }
-
     /// Creates a new [`IntrospectionValidator`].
     ///
     /// Construction does not introspect a token. If configured, the verifier
@@ -196,13 +138,13 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator
     /// verifier.
     #[builder(
         start_fn(vis = "", name = "builder_internal"),
-        builder_type(name = IntrospectionValidatorBuilder),
-        state_mod(name = introspection_validator_builder),
+        builder_type(vis = "pub", name = IntrospectionValidatorBuilder),
+        state_mod(vis = "pub", name = introspection_validator_builder),
         finish_fn(name = "build"),
         generics(setters(vis = "", name = "with_{}_internal")),
         on(String, into)
     )]
-    pub async fn new_with_clock(
+    async fn new(
         /// The client ID of this resource server, used for authenticating to the introspection
         /// endpoint.
         client_id: String,
@@ -333,15 +275,19 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> IntrospectionValidator
         /// [metadata](Self::validator_metadata), so clients can discover the
         /// document (RFC 9728 §5.1).
         resource_metadata: Option<String>,
+        /// Extra labels applied to metrics emitted by the default JWKS source.
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Result<Self, Error> {
         let jws_verifier_factory = jws_verifier_factory.or_else(|| {
             jwks_uri.as_ref().map(|_| {
-                Arc::new(
-                    JwksSource::builder()
-                        .clock(clock.clone())
-                        .http_client(http_client.clone())
-                        .build(),
-                ) as Arc<dyn JwsVerifierFactory>
+                let builder = JwksSource::builder()
+                    .clock(clock.clone())
+                    .http_client(http_client.clone());
+                #[cfg(feature = "metrics")]
+                let builder = builder.metric_labels(metric_labels);
+                Arc::new(builder.build()) as Arc<dyn JwsVerifierFactory>
             })
         });
         let token_introspection = TokenIntrospection::builder()

@@ -18,7 +18,8 @@ use crate::{error::Error, platform::MaybeSendBoxFuture};
 /// | `outcome` | `success`, `error`         | Whether the request succeeded       |
 ///
 /// `outcome` is `success` when the server returned a 2xx response, and `error` for
-/// connection failures or non-2xx responses.
+/// connection failures or non-2xx responses. Any configured `metric_labels` are
+/// appended to the counter.
 ///
 /// # Example
 ///
@@ -30,6 +31,7 @@ use crate::{error::Error, platform::MaybeSendBoxFuture};
 /// ```
 pub struct MetricsHttpClient<C> {
     inner: C,
+    metric_labels: Vec<::metrics::Label>,
 }
 
 #[bon::bon]
@@ -39,8 +41,14 @@ impl<C> MetricsHttpClient<C> {
     pub fn new(
         /// HTTP client to instrument.
         inner: C,
+        /// Extra labels applied to this client's metrics.
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            metric_labels,
+        }
     }
 }
 
@@ -87,13 +95,22 @@ impl<C: HttpClient> HttpClient for MetricsHttpClient<C> {
                 "HTTP request counted"
             );
 
-            ::metrics::counter!(
-                "huskarl.http.request",
-                "host" => host,
-                "method" => method,
-                "outcome" => outcome,
-            )
-            .increment(1);
+            if self.metric_labels.is_empty() {
+                ::metrics::counter!(
+                    "huskarl.http.request",
+                    "host" => host,
+                    "method" => method,
+                    "outcome" => outcome,
+                )
+                .increment(1);
+            } else {
+                let mut labels = Vec::with_capacity(self.metric_labels.len() + 3);
+                labels.extend(self.metric_labels.iter().cloned());
+                labels.push(::metrics::Label::new("host", host));
+                labels.push(::metrics::Label::new("method", method));
+                labels.push(::metrics::Label::new("outcome", outcome));
+                ::metrics::counter!("huskarl.http.request", labels).increment(1);
+            }
 
             result
         })

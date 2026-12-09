@@ -160,57 +160,6 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static, S: rfc9068_validator_b
 
 #[bon::bon]
 impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claims> {
-    /// Creates a validator using the platform clock.
-    ///
-    /// Use the builder to configure a custom clock.
-    ///
-    /// # Errors
-    /// Returns an error if the verifier factory cannot build a verifier.
-    #[allow(clippy::too_many_arguments)] // Preserve the published positional signature.
-    pub async fn new(
-        issuer: String,
-        audience: String,
-        allowed_signing_algorithms: Option<Vec<String>>,
-        allowed_dpop_signing_algorithms: Option<Vec<String>>,
-        max_dpop_proof_age: Duration,
-        clock_leeway: Duration,
-        require_dpop: bool,
-        require_mtls: bool,
-        jwks_uri: Option<EndpointUrl>,
-        jws_verifier_factory: Arc<dyn JwsVerifierFactory>,
-        jws_verifier_platform: Arc<dyn JwsVerifierPlatform>,
-        jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
-        dpop_nonce_checker: Option<Arc<dyn DpopNonceChecker>>,
-        dpop_jti_checker: Option<Arc<dyn JtiUniquenessChecker>>,
-        token_header: HeaderName,
-        realm: Option<String>,
-        resource_metadata: Option<String>,
-    ) -> Result<Self, Error> {
-        // TODO(next breaking release): remove this positional compatibility constructor.
-        Self::new_with_clock(
-            None,
-            issuer,
-            audience,
-            allowed_signing_algorithms,
-            allowed_dpop_signing_algorithms,
-            max_dpop_proof_age,
-            Arc::new(PlatformClock),
-            clock_leeway,
-            require_dpop,
-            require_mtls,
-            jwks_uri,
-            Some(jws_verifier_factory),
-            jws_verifier_platform,
-            jti_checker,
-            dpop_nonce_checker,
-            dpop_jti_checker,
-            token_header,
-            realm,
-            resource_metadata,
-        )
-        .await
-    }
-
     /// Creates a new [`Rfc9068Validator`].
     ///
     /// For a more convenient constructor when you have authorization server metadata,
@@ -227,13 +176,13 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claim
     /// verifier — for example, when the JWKS cannot be fetched or parsed.
     #[builder(
         start_fn(vis = "", name = "builder_internal"),
-        builder_type(name = Rfc9068ValidatorBuilder),
-        state_mod(name = rfc9068_validator_builder),
+        builder_type(vis = "pub", name = Rfc9068ValidatorBuilder),
+        state_mod(vis = "pub", name = rfc9068_validator_builder),
         finish_fn(name = "build"),
         generics(setters(vis = "", name = "with_{}_internal")),
         on(String, into)
     )]
-    pub async fn new_with_clock(
+    async fn new(
         #[builder(field)] jwks_http_client: Option<Arc<dyn HttpClient>>,
         /// The issuer URL of the authorization server.
         ///
@@ -325,15 +274,19 @@ impl<Claims: for<'de> Deserialize<'de> + Clone + 'static> Rfc9068Validator<Claim
         /// [metadata](Self::validator_metadata), so clients can discover the
         /// document (RFC 9728 §5.1).
         resource_metadata: Option<String>,
+        /// Extra labels applied to metrics emitted by the default JWKS source.
+        #[cfg(feature = "metrics")]
+        #[builder(default)]
+        metric_labels: Vec<::metrics::Label>,
     ) -> Result<Self, Error> {
         let jws_verifier_factory = jwks_http_client
             .map(|http_client| {
-                Arc::new(
-                    JwksSource::builder()
-                        .http_client(http_client)
-                        .clock(clock.clone())
-                        .build(),
-                ) as Arc<dyn JwsVerifierFactory>
+                let builder = JwksSource::builder()
+                    .http_client(http_client)
+                    .clock(clock.clone());
+                #[cfg(feature = "metrics")]
+                let builder = builder.metric_labels(metric_labels);
+                Arc::new(builder.build()) as Arc<dyn JwsVerifierFactory>
             })
             .or(jws_verifier_factory);
         let jws_verifier_factory = jws_verifier_factory.ok_or_else(|| {

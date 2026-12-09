@@ -173,3 +173,38 @@ fn signature_failure_outcomes_match_jws_metric_labels() {
         assert_eq!(error.outcome().as_str(), expected);
     }
 }
+
+#[test]
+fn metric_labels_are_attached_to_validation_counter() {
+    let recorder = Recorder::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    ::metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            let (signer, verifier) = signer_and_verifier().await;
+            let validator = IdTokenValidator::builder()
+                .verifier(verifier)
+                .issuer(ISS)
+                .audience(AUD)
+                .clock(test_time())
+                .metric_labels(vec![::metrics::Label::new("idp", "primary")])
+                .build();
+            let token = mint_standard(&signer, IdTokenClaims::default()).await;
+            validator.validate(&token, None).await.unwrap();
+        });
+    });
+
+    let events = recorder.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    let labels: std::collections::BTreeMap<_, _> = events[0]
+        .0
+        .labels()
+        .map(|label| (label.key(), label.value()))
+        .collect();
+    assert_eq!(
+        labels,
+        std::collections::BTreeMap::from([("idp", "primary"), ("outcome", "success")])
+    );
+}
