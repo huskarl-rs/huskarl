@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/huskarl-rs/huskarl/compare/huskarl-google-cloud-v0.8.6...huskarl-google-cloud-v0.9.0) - 2026-12-09
+
+### Added
+
+- *(core)* [**breaking**] Add RFC 9964 AKP JWK support ([#401](https://github.com/huskarl-rs/huskarl/pull/401))
+
+### Other
+
+- Update cargo dependencies to fix minimal version mismatches ([#406](https://github.com/huskarl-rs/huskarl/pull/406))
+- [**breaking**] Update dependencies ([#403](https://github.com/huskarl-rs/huskarl/pull/403))
+- Update dependencies ([#400](https://github.com/huskarl-rs/huskarl/pull/400))
+
 ## [0.8.6](https://github.com/huskarl-rs/huskarl/compare/huskarl-google-cloud-v0.8.5...huskarl-google-cloud-v0.8.6) - 2026-11-17
 
 ### Other

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/huskarl-rs/huskarl/compare/huskarl-resource-server-v0.11.13...huskarl-resource-server-v0.12.0) - 2026-12-09
+
+### Added
+
+- [**breaking**] Standardize on metric_labels across crypto, JWKS, grants, and wrappers ([#410](https://github.com/huskarl-rs/huskarl/pull/410))
+- *(core)* [**breaking**] Add RFC 9964 AKP JWK support ([#401](https://github.com/huskarl-rs/huskarl/pull/401))
+
+### Other
+
+- [**breaking**] Rename DPoP to Dpop, move DPoP validator code to core, tighten thumbprint signature ([#404](https://github.com/huskarl-rs/huskarl/pull/404))
+- Update dependencies ([#400](https://github.com/huskarl-rs/huskarl/pull/400))
+
 ## [0.11.13](https://github.com/huskarl-rs/huskarl/compare/huskarl-resource-server-v0.11.12...huskarl-resource-server-v0.11.13) - 2026-11-17
 
 ### Other

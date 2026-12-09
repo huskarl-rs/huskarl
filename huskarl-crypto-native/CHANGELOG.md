@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0](https://github.com/huskarl-rs/huskarl/compare/huskarl-crypto-native-v0.11.4...huskarl-crypto-native-v0.12.0) - 2026-12-09
+
+### Added
+
+- [**breaking**] Distinguish invalid from unsupported JWKS keys and reject unusable key sets ([#409](https://github.com/huskarl-rs/huskarl/pull/409))
+- *(crypto-native)* [**breaking**] Add ML-DSA (RFC 9964) signing and verification ([#402](https://github.com/huskarl-rs/huskarl/pull/402))
+- *(core)* [**breaking**] Add RFC 9964 AKP JWK support ([#401](https://github.com/huskarl-rs/huskarl/pull/401))
+
+### Other
+
+- Update cargo dependencies to fix minimal version mismatches ([#406](https://github.com/huskarl-rs/huskarl/pull/406))
+
 ## [0.11.4](https://github.com/huskarl-rs/huskarl/compare/huskarl-crypto-native-v0.11.3...huskarl-crypto-native-v0.11.4) - 2026-11-17
 
 ### Fixed

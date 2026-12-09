@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/huskarl-rs/huskarl/compare/huskarl-v0.11.11...huskarl-v0.12.0) - 2026-12-09
+
+### Added
+
+- [**breaking**] Standardize on metric_labels across crypto, JWKS, grants, and wrappers ([#410](https://github.com/huskarl-rs/huskarl/pull/410))
+- *(client)* [**breaking**] Allow list of allowed ACRs for ID token validator instead of one ([#407](https://github.com/huskarl-rs/huskarl/pull/407))
+
+### Fixed
+
+- fix!(client): Check that `iss` matches issuer whenever supplied to callback. ([#394](https://github.com/huskarl-rs/huskarl/pull/394))
+
+### Other
+
+- [**breaking**] Rename DPoP to Dpop, move DPoP validator code to core, tighten thumbprint signature ([#404](https://github.com/huskarl-rs/huskarl/pull/404))
+- Update dependencies ([#400](https://github.com/huskarl-rs/huskarl/pull/400))
+
 ## [0.11.11](https://github.com/huskarl-rs/huskarl/compare/huskarl-v0.11.10...huskarl-v0.11.11) - 2026-11-17
 
 ### Added
