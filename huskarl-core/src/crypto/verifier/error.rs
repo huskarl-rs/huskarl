@@ -15,11 +15,13 @@ pub enum VerifyError {
     /// No key matched the requested algorithm/kid pair.
     #[snafu(display("no matching key"))]
     NoMatchingKey,
-    /// No keyset has loaded since startup.
+    /// No verification keys are available.
     ///
-    /// This is distinct from [`NoMatchingKey`](Self::NoMatchingKey): an
-    /// unreachable upstream is an infrastructure failure, not a bad token.
-    #[snafu(display("no keys available: JWKS has not loaded since startup"))]
+    /// Occurs when a cold JWKS source has not loaded since startup or when a
+    /// verifier holds no keys. Distinct from [`NoMatchingKey`](Self::NoMatchingKey):
+    /// having no keys is an infrastructure or configuration failure, not a bad
+    /// token.
+    #[snafu(display("no verification keys available"))]
     KeysUnavailable,
     /// Multiple keys matched but the token has no `kid` to disambiguate.
     #[snafu(display("ambiguous key: multiple keys match but token has no kid"))]
@@ -91,15 +93,27 @@ impl From<VerifyError> for Error {
 }
 
 /// Errors that could occur while trying to create a verifier.
+#[non_exhaustive]
 #[derive(Debug, Snafu)]
 pub enum CreateVerifierError {
-    /// The key is unsupported.
+    /// The key is unsupported, such as an unimplemented algorithm or curve, a
+    /// disallowed key size, or a non-signing key (`use: "enc"`).
     ///
     /// [`MultiKeyVerifier::from_jwks`](super::MultiKeyVerifier::from_jwks)
-    /// silently skips keys that fail with this variant.
-    #[snafu(display("the key cannot back a verifier"))]
+    /// skips keys that fail with this variant.
+    #[snafu(display("the key is not supported for verification"))]
     UnsupportedKey {
-        /// Why the key cannot back a verifier.
+        /// Why the key is not supported.
+        source: Error,
+    },
+    /// The key has a supported type and use, but its key material is invalid.
+    ///
+    /// [`MultiKeyVerifier::from_jwks`](super::MultiKeyVerifier::from_jwks)
+    /// logs a warning and skips individual invalid keys so one bad entry cannot
+    /// poison an otherwise valid JWKS, but fails if no usable keys remain.
+    #[snafu(display("the key material is invalid"))]
+    InvalidKey {
+        /// Why the key material is invalid.
         source: Error,
     },
     /// No JWKS URI was provided to the verifier factory.

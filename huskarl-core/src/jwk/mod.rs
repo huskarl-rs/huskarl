@@ -59,10 +59,6 @@ pub(crate) enum JwkError {
         /// The configured ceiling.
         max: usize,
     },
-    /// The platform has no verifier for any key type.
-    #[snafu(display("this platform supports no keys"))]
-    #[classify(no)]
-    NoSupportedKeys,
 }
 
 mod decode;

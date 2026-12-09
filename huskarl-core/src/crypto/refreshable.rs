@@ -316,15 +316,18 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
             // Tolerated cold start: seed the placeholder and stamp the failed
             // build as the last failure so the first retry waits one `cold_backoff`
             // (the floor). Escalation begins only once a cold *retry* also fails.
-            (Err(_), Some(seed)) => (
-                seed,
-                RefreshTimestamps {
-                    last_refreshed: None,
-                    last_failed_refresh: Some(now),
-                    last_refresh_attempt: Some(now),
-                    consecutive_cold_failures: 0,
-                },
-            ),
+            (Err(e), Some(seed)) => {
+                warn_refresh_failed(metrics_name.as_deref(), "init", true, &e);
+                (
+                    seed,
+                    RefreshTimestamps {
+                        last_refreshed: None,
+                        last_failed_refresh: Some(now),
+                        last_refresh_attempt: Some(now),
+                        consecutive_cold_failures: 0,
+                    },
+                )
+            }
             (Err(e), None) => return Err(e),
         };
         let cold = AtomicBool::new(timestamps.last_refreshed.is_none());
@@ -545,7 +548,10 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
                 self.metric(trigger, "skipped");
                 false
             }
-            Err(_) => false,
+            Err(e) => {
+                warn_refresh_failed(self.metrics_name.as_deref(), trigger, self.is_cold(), &e);
+                false
+            }
         }
     }
 
@@ -579,7 +585,10 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
             .await
         {
             // The outcome was already recorded under the lock.
-            Ok(Some(GatedRefresh::Refreshed)) | Err(_) => {}
+            Ok(Some(GatedRefresh::Refreshed)) => {}
+            Err(e) => {
+                warn_refresh_failed(self.metrics_name.as_deref(), "read", self.is_cold(), &e);
+            }
             Ok(Some(GatedRefresh::Blocked)) => self.metric("read", "skipped"),
             // Another caller owns or just finished the load; keep the current snapshot.
             Ok(None | Some(GatedRefresh::Adopted)) => self.metric("read", "in_flight"),
@@ -618,6 +627,28 @@ impl<V: std::fmt::Debug + MaybeSendSync + 'static> ScheduledRefreshable<V> {
     pub(crate) fn load_full(&self) -> Arc<V> {
         self.inner.load_full()
     }
+}
+
+fn warn_refresh_failed(name: Option<&str>, trigger: &'static str, cold: bool, error: &Error) {
+    #[cfg(feature = "tracing")]
+    {
+        let message = if trigger == "init" {
+            "Initial crypto key load failed; starting cold"
+        } else if cold {
+            "Cold crypto refresh failed; keys remain unavailable"
+        } else {
+            "Crypto refresh failed; retaining previous keys"
+        };
+        tracing::warn!(
+            operation = "huskarl.crypto.refresh",
+            name,
+            trigger,
+            error = %error,
+            "{message}"
+        );
+    }
+    #[cfg(not(feature = "tracing"))]
+    let _ = (name, trigger, cold, error);
 }
 
 #[cfg(test)]

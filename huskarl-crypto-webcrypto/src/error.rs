@@ -13,6 +13,16 @@ impl JsError {
     pub(crate) fn new(error: JsValue) -> Self {
         Self { error }
     }
+
+    /// Returns the JS `name` property of the error (such as `"NotSupportedError"` or `"DataError"`), if present.
+    pub(crate) fn name(&self) -> Option<String> {
+        if let Some(e) = self.error.dyn_ref::<web_sys::js_sys::Error>() {
+            return Some(String::from(e.name()));
+        }
+        web_sys::js_sys::Reflect::get(&self.error, &JsValue::from_str("name"))
+            .ok()
+            .and_then(|v| v.as_string())
+    }
 }
 
 /// Human-readable text for a JS error value: string values as-is; `Error` and

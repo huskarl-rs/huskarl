@@ -6,6 +6,8 @@ use huskarl_core::{
     platform::MaybeSendBoxFuture,
 };
 
+use crate::asymmetric::verifier::AsymmetricPublicKey;
+
 /// A verifier platform that takes public JWK material and returns a
 /// `WebCrypto`-backed [`JwsVerifier`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,10 +19,10 @@ impl JwsVerifierPlatform for WebCryptoVerifierPlatform {
         jwk: jwk::PublicJwk,
     ) -> MaybeSendBoxFuture<'static, Result<Arc<dyn JwsVerifier>, CreateVerifierError>> {
         Box::pin(async {
-            crate::asymmetric::verifier::AsymmetricPublicKey::from_jwk(jwk)
+            AsymmetricPublicKey::from_jwk_typed(jwk)
                 .await
                 .map(|k| Arc::new(k) as Arc<dyn JwsVerifier>)
-                .map_err(|source| CreateVerifierError::UnsupportedKey { source })
+                .map_err(CreateVerifierError::from)
         })
     }
 
